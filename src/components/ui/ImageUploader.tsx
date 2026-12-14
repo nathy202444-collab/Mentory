@@ -1,14 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ImagePlus, Loader2, Trash2, UploadCloud } from 'lucide-react';
-import { SignedImage } from './SignedImage';
+import { AlertTriangle, CloudOff, ImagePlus, Loader2, Trash2, UploadCloud } from 'lucide-react';
+import { isLocalMediaUri } from '../../lib/offlineDb';
 import {
   deleteManagedImage,
   fetchStorageStatus,
+  queueOfflineImageUpload,
   uploadManagedImage,
   validateImageFileClient,
   type StorageStatusResponse,
 } from '../../lib/storageClient';
 import type { MediaEntityType } from '../../types/mentory';
+import { SignedImage } from './SignedImage';
 import { useToast } from './Toast';
 
 interface ImageUploaderProps {
@@ -61,9 +63,24 @@ export function ImageUploader({
   const [progress, setProgress] = useState<number>(0);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<StorageStatusResponse | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    if (!isOnline) return;
     fetchStorageStatus()
       .then((status) => {
         if (!cancelled) setStorageStatus(status);
@@ -74,10 +91,14 @@ export function ImageUploader({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isOnline]);
 
+  // Only block online upload if backend explicitly reports missing Supabase configuration;
+  // when offline, always allow local image selection & queueing.
   const storageBlocked =
-    storageStatus !== null && (!storageStatus.configured || !storageStatus.bucketReady);
+    isOnline &&
+    storageStatus !== null &&
+    (!storageStatus.configured || !storageStatus.bucketReady);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -85,7 +106,7 @@ export function ImageUploader({
     setInlineError(null);
 
     if (!organizationId || !entityId) {
-      const msg = 'Product reference is still initializing. Please try again.';
+      const msg = 'Record reference is still initializing. Please try again.';
       setInlineError(msg);
       notify(msg, 'error');
       if (inputRef.current) inputRef.current.value = '';
@@ -103,28 +124,73 @@ export function ImageUploader({
     setUploading(true);
     setProgress(10);
     try {
-      const result = await uploadManagedImage({
-        file,
-        organizationId,
-        entityType,
-        entityId,
-        replaceAssetId: currentAssetId,
-        replaceStoragePath: currentStoragePath,
-        onProgress: (pct) => setProgress(pct),
-      });
-      await onUploaded({
-        storagePath: result.asset.storagePath,
-        assetId: result.asset.id,
-        signedUrl: result.signedUrl,
-      });
-      setInlineError(null);
+      if (!navigator.onLine) {
+        const queued = await queueOfflineImageUpload({
+          file,
+          organizationId,
+          entityType,
+          entityId,
+          replaceAssetId: currentAssetId,
+          replaceStoragePath: currentStoragePath,
+        });
+        await onUploaded({
+          storagePath: queued.localUri,
+          assetId: queued.mediaId,
+          signedUrl: '',
+        });
+        notify('Image saved locally and queued for upload when online.', 'info');
+        setInlineError(null);
+        return;
+      }
+
+      try {
+        const result = await uploadManagedImage({
+          file,
+          organizationId,
+          entityType,
+          entityId,
+          replaceAssetId: currentAssetId,
+          replaceStoragePath: currentStoragePath,
+          onProgress: (pct) => setProgress(pct),
+        });
+        await onUploaded({
+          storagePath: result.asset.storagePath,
+          assetId: result.asset.id,
+          signedUrl: result.signedUrl,
+        });
+        setInlineError(null);
+      } catch (uploadErr) {
+        // If a network disconnect happened mid-upload, transparently fall back to offline queue
+        const rawMsg = uploadErr instanceof Error ? uploadErr.message : '';
+        if (!navigator.onLine || rawMsg.toLowerCase().includes('network error')) {
+          const queued = await queueOfflineImageUpload({
+            file,
+            organizationId,
+            entityType,
+            entityId,
+            replaceAssetId: currentAssetId,
+            replaceStoragePath: currentStoragePath,
+          });
+          await onUploaded({
+            storagePath: queued.localUri,
+            assetId: queued.mediaId,
+            signedUrl: '',
+          });
+          notify('Connection dropped — image saved locally for automatic sync.', 'info');
+          setInlineError(null);
+        } else {
+          throw uploadErr;
+        }
+      }
     } catch (err) {
       const msg = formatUploadError(err, 'Image upload failed.');
       setInlineError(msg);
       notify(msg, 'error');
-      void fetchStorageStatus(true)
-        .then((status) => setStorageStatus(status))
-        .catch(() => {});
+      if (navigator.onLine) {
+        void fetchStorageStatus(true)
+          .then((status) => setStorageStatus(status))
+          .catch(() => {});
+      }
     } finally {
       setUploading(false);
       setProgress(0);
@@ -140,6 +206,7 @@ export function ImageUploader({
       await deleteManagedImage({
         storagePath: currentStoragePath,
         assetId: currentAssetId,
+        organizationId,
       });
       await onDeleted?.();
     } catch (err) {
@@ -150,6 +217,8 @@ export function ImageUploader({
       setUploading(false);
     }
   };
+
+  const isOfflinePendingImage = isLocalMediaUri(currentStoragePath);
 
   return (
     <div className="space-y-2">
@@ -178,6 +247,7 @@ export function ImageUploader({
               <SignedImage
                 storagePath={currentStoragePath}
                 alt={label}
+                entityType={entityType}
                 className="w-full h-full object-cover"
               />
             )}
@@ -226,7 +296,18 @@ export function ImageUploader({
               )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              JPEG, PNG, or WebP up to 5 MB. Stored privately in Supabase Storage (optional).
+              {!isOnline ? (
+                <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                  <CloudOff className="w-3 h-3" />
+                  Offline mode: image is stored locally and will upload when online.
+                </span>
+              ) : isOfflinePendingImage ? (
+                <span className="text-blue-600 dark:text-blue-400 font-medium">
+                  Local preview ready · pending cloud upload sync.
+                </span>
+              ) : (
+                'JPEG, PNG, or WebP up to 5 MB. Stored privately in Supabase Storage (optional).'
+              )}
             </p>
           </div>
         </div>

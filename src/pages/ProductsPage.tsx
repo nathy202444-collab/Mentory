@@ -8,6 +8,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useOfflineSync } from '../context/OfflineSyncContext';
 import { calculateMarginPercent, exportRowsToCsv, formatCurrency } from '../lib/formatters';
 import type {
   Category,
@@ -70,6 +71,7 @@ export function ProductsPage({
   onOpenLabelSheet,
 }: ProductsPageProps) {
   const { settings, can } = useAuth();
+  const { pendingEntityIds } = useOfflineSync();
   const canManage = can('manage_products');
   const canViewCosts =
     can('view_financial_reports') || can('manage_products') || can('manage_purchases');
@@ -636,6 +638,11 @@ export function ProductsPage({
                             tone={isOut ? 'danger' : isLow ? 'warning' : 'success'}
                             label={isOut ? 'Out of Stock' : isLow ? 'Low Stock' : 'In Stock'}
                           />
+                          {pendingEntityIds.has(p.id) && (
+                            <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mt-0.5">
+                              Pending sync
+                            </div>
+                          )}
                         </td>
                         {canViewCosts && (
                           <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
@@ -706,10 +713,17 @@ export function ProductsPage({
                           </div>
                         </div>
                       </button>
-                      <StatusText
-                        tone={isOut ? 'danger' : isLow ? 'warning' : 'success'}
-                        label={isOut ? 'Out' : isLow ? 'Low' : 'In Stock'}
-                      />
+                      <div className="text-right shrink-0">
+                        <StatusText
+                          tone={isOut ? 'danger' : isLow ? 'warning' : 'success'}
+                          label={isOut ? 'Out' : isLow ? 'Low' : 'In Stock'}
+                        />
+                        {pendingEntityIds.has(p.id) && (
+                          <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mt-0.5">
+                            Pending sync
+                          </div>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center justify-between text-xs pt-1">
                       <div className="flex items-center gap-4 tabular-nums">

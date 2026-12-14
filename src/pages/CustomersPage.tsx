@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   Building2,
   Download,
@@ -12,13 +11,12 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { exportRowsToCsv, formatCurrency, formatDate } from '../lib/formatters';
 import {
   computeInvoiceBalanceDue,
   makeEntityId,
-  writeAuditLog,
 } from '../lib/inventoryService';
+import { saveCustomerOfflineAware } from '../lib/offlineOperations';
 import type {
   Customer,
   CustomerPayment,
@@ -174,44 +172,26 @@ export function CustomersPage({
         address: address.trim().slice(0, 300),
         taxId: taxId.trim().slice(0, 80),
         notes: notes.trim().slice(0, 1500),
-        updatedAt: serverTimestamp(),
       };
-      if (editing) {
-        await updateDoc(doc(db, 'customers', editing.id), payload);
-        await writeAuditLog({
-          organizationId: organization.id,
-          action: 'CUSTOMER_UPDATED',
-          entityType: 'customer',
-          entityId: editing.id,
-          summary: `Updated customer "${payload.name}" (${customerType}).`,
-          actorUid: userProfile.uid,
-          actorName: userProfile.displayName,
-        });
-        notify('Customer profile updated.', 'success');
-      } else {
-        await setDoc(doc(db, 'customers', id), {
-          ...payload,
-          id,
-          organizationId: organization.id,
-          totalPurchases: 0,
-          outstandingBalance: 0,
-          createdBy: userProfile.uid,
-          createdAt: serverTimestamp(),
-        });
-        await writeAuditLog({
-          organizationId: organization.id,
-          action: 'CUSTOMER_CREATED',
-          entityType: 'customer',
-          entityId: id,
-          summary: `Registered customer "${payload.name}" (${customerType}).`,
-          actorUid: userProfile.uid,
-          actorName: userProfile.displayName,
-        });
-        notify('Customer registered.', 'success');
-      }
+      const res = await saveCustomerOfflineAware({
+        organizationId: organization.id,
+        customerId: id,
+        isEdit: Boolean(editing),
+        data: payload,
+        actorUid: userProfile.uid,
+        actorName: userProfile.displayName,
+      });
+      notify(
+        res.queued
+          ? `Customer ${editing ? 'updated' : 'saved'} locally. Will sync when online.`
+          : editing
+            ? 'Customer profile updated.'
+            : 'Customer registered.',
+        res.queued ? 'info' : 'success',
+      );
       setModalOpen(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `customers/${id}`);
+      notify(err instanceof Error ? err.message : 'Failed to save customer', 'error');
     } finally {
       setSaving(false);
     }

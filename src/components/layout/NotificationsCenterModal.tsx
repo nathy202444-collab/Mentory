@@ -71,6 +71,10 @@ export function NotificationsCenterModal({
   );
 
   const toggleRead = async (notif: AppNotification) => {
+    if (!navigator.onLine) {
+      notify('Connect to the internet to update notification status.', 'info');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'notifications', notif.id), { isRead: !notif.isRead });
     } catch {
@@ -79,6 +83,10 @@ export function NotificationsCenterModal({
   };
 
   const markAllRead = async () => {
+    if (!navigator.onLine) {
+      notify('Connect to the internet to mark notifications as read.', 'info');
+      return;
+    }
     const unread = notifications.filter((n) => !n.isRead);
     if (unread.length === 0) return;
     await Promise.all(
@@ -91,6 +99,10 @@ export function NotificationsCenterModal({
 
   const confirmDeleteNotification = async () => {
     if (!canDeleteNotifs || !deleteTarget) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to delete notifications.', 'error');
+      return;
+    }
     setDeleting(true);
     try {
       await deleteDoc(doc(db, 'notifications', deleteTarget.id));
@@ -105,6 +117,10 @@ export function NotificationsCenterModal({
 
   const handleSyncAlerts = async () => {
     if (!organization) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to sync operational alerts.', 'info');
+      return;
+    }
     setSyncing(true);
     try {
       const created = await syncOperationalNotifications({

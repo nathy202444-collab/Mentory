@@ -32,6 +32,9 @@ export function toDate(value: unknown): Date | null {
   if (typeof value === 'object' && 'seconds' in value && typeof (value as { seconds: number }).seconds === 'number') {
     return new Date((value as { seconds: number }).seconds * 1000);
   }
+  if (typeof value === 'object' && '_seconds' in value && typeof (value as { _seconds: number })._seconds === 'number') {
+    return new Date((value as { _seconds: number })._seconds * 1000);
+  }
   return null;
 }
 

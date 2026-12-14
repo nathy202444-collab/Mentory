@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { loadPreference, savePreference } from '../lib/offlineDb';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -49,6 +50,24 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const resolvedTheme: ResolvedTheme = theme === 'system' ? systemTheme : theme;
 
   useEffect(() => {
+    let cancelled = false;
+    void loadPreference<ThemePreference>(STORAGE_KEY).then((idbTheme) => {
+      if (cancelled) return;
+      if (idbTheme === 'light' || idbTheme === 'dark' || idbTheme === 'system') {
+        setThemeState(idbTheme);
+        try {
+          window.localStorage.setItem(STORAGE_KEY, idbTheme);
+        } catch {
+          // Ignore storage write errors
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (e: MediaQueryListEvent) => {
@@ -70,6 +89,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage write errors
     }
+    void savePreference(STORAGE_KEY, next);
   }, []);
 
   const toggleTheme = useCallback(() => {

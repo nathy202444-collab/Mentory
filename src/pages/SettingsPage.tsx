@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ROLE_LABELS } from '../lib/automotiveSeeds';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, isOfflineLikeError, OperationType } from '../lib/firebase';
 import { formatDate, formatProductCode, toDate } from '../lib/formatters';
 import { makeEntityId, writeAuditLog } from '../lib/inventoryService';
 import { fetchStorageStatus, type StorageStatusResponse } from '../lib/storageClient';
@@ -179,7 +179,7 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
   }, [settings]);
 
   const loadTeamData = async () => {
-    if (!organization || !can('view_audit_logs')) return;
+    if (!organization || !can('view_audit_logs') || !navigator.onLine) return;
     try {
       const [usersSnap, invitesSnap] = await Promise.all([
         getDocs(
@@ -200,12 +200,18 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
       setTeamMembers(usersSnap.docs.map((d) => d.data() as UserProfile));
       setInvitations(invitesSnap.docs.map((d) => d.data() as Invitation));
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'users');
+      if (!isOfflineLikeError(err)) {
+        handleFirestoreError(err, OperationType.LIST, 'users');
+      }
     }
   };
 
   const loadStorageAndAudit = async () => {
     if (!organization) return;
+    if (!navigator.onLine) {
+      setStorageStatus(null);
+      return;
+    }
     setStorageLoading(true);
     try {
       const status = await fetchStorageStatus();
@@ -251,6 +257,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
   const saveBusinessProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to update business profile settings.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       await updateDoc(doc(db, 'organizations', organization.id), {
@@ -287,6 +297,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
       notify('Display name is required.', 'error');
       return;
     }
+    if (!navigator.onLine) {
+      notify('Connect to the internet to update your account profile.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       await updateDoc(doc(db, 'users', userProfile.uid), {
@@ -305,6 +319,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
   const saveSettingsSection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to update organization configuration.', 'error');
+      return;
+    }
     const rate = Number(defaultTaxRate);
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
       notify('Tax rate must be between 0 and 100.', 'error');
@@ -378,6 +396,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
   const saveWarehouse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!whName.trim() || !whCode.trim()) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to create or edit warehouses.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       if (editingWh) {
@@ -418,6 +440,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
 
   const setDefaultWarehouse = async (whId: string) => {
     if (!isOwner) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to change the default warehouse.', 'error');
+      return;
+    }
     try {
       await Promise.all([
         ...warehouses.map((w) =>
@@ -442,6 +468,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
   const sendInvitation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to send team invitations.', 'error');
+      return;
+    }
     const cleanEmail = inviteEmail.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       notify('Enter a valid email address.', 'error');
@@ -484,6 +514,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
 
   const updateMemberRole = async (member: UserProfile, newRole: Exclude<UserRole, 'owner' | 'user'>) => {
     if (!isOwner || member.role === 'owner' || member.uid === userProfile.uid) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to change team roles.', 'error');
+      return;
+    }
     try {
       await updateDoc(doc(db, 'users', member.uid), {
         role: newRole,
@@ -507,6 +541,10 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
 
   const toggleMemberStatus = async (member: UserProfile) => {
     if (!isOwner || member.role === 'owner' || member.uid === userProfile.uid) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to change team member status.', 'error');
+      return;
+    }
     const nextStatus = member.status === 'active' ? 'suspended' : 'active';
     try {
       await updateDoc(doc(db, 'users', member.uid), {

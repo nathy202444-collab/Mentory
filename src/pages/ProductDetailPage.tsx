@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   Archive,
   ArrowLeft,
@@ -13,9 +12,9 @@ import {
   Truck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../lib/firebase';
+import { useOfflineSync } from '../context/OfflineSyncContext';
 import { calculateMarginPercent, formatCurrency, formatDate } from '../lib/formatters';
-import { writeAuditLog } from '../lib/inventoryService';
+import { setProductStatusOfflineAware } from '../lib/offlineOperations';
 import type {
   InventoryMovement,
   Invoice,
@@ -67,6 +66,7 @@ export function ProductDetailPage({
   onOpenLabelSheet,
 }: ProductDetailPageProps) {
   const { organization, settings, warehouses, userProfile, can } = useAuth();
+  const { pendingEntityIds } = useOfflineSync();
   const { notify } = useToast();
   const [tab, setTab] = useState<DetailTab>('overview');
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
@@ -118,21 +118,19 @@ export function ProductDetailPage({
     const nextStatus = product.status === 'archived' ? 'active' : 'archived';
     setArchiving(true);
     try {
-      await updateDoc(doc(db, 'products', product.id), {
-        status: nextStatus,
-        updatedBy: userProfile.uid,
-        updatedAt: serverTimestamp(),
-      });
-      await writeAuditLog({
+      const res = await setProductStatusOfflineAware({
+        product,
         organizationId: organization.id,
-        action: nextStatus === 'archived' ? 'PRODUCT_ARCHIVED' : 'PRODUCT_RESTORED',
-        entityType: 'product',
-        entityId: product.id,
-        summary: `${nextStatus === 'archived' ? 'Archived' : 'Restored'} product "${product.name}" (${product.sku}).`,
+        status: nextStatus,
         actorUid: userProfile.uid,
         actorName: userProfile.displayName,
       });
-      notify(`Product ${nextStatus}.`, 'info');
+      notify(
+        res.queued
+          ? `Product marked ${nextStatus} locally. Will sync when online.`
+          : `Product ${nextStatus}.`,
+        'info',
+      );
       setArchiveConfirmOpen(false);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to update status', 'error');
@@ -192,6 +190,11 @@ export function ProductDetailPage({
               </h1>
               {product.status === 'archived' && (
                 <StatusText tone="muted" label="Archived" />
+              )}
+              {pendingEntityIds.has(product.id) && (
+                <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                  · Pending sync
+                </span>
               )}
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-2 font-mono">

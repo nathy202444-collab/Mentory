@@ -19,16 +19,19 @@ import {
 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
+import { useOfflineSync } from '../context/OfflineSyncContext';
 import { db } from '../lib/firebase';
 import { exportRowsToCsv, formatCurrency, formatDate, toDate } from '../lib/formatters';
 import {
-  completeStockCount,
   makeEntityId,
-  recordInventoryMovement,
-  saveStockCountDraft,
   syncReorderNotifications,
   writeAuditLog,
 } from '../lib/inventoryService';
+import {
+  completeStockCountOfflineAware,
+  recordInventoryMovementOfflineAware,
+  saveStockCountDraftOfflineAware,
+} from '../lib/offlineOperations';
 import type {
   Category,
   InventoryMovement,
@@ -103,6 +106,7 @@ export function InventoryPage({
     can,
     refreshWorkspaceData,
   } = useAuth();
+  const { pendingEntityIds } = useOfflineSync();
   const { notify } = useToast();
 
   const canAdjust = can('adjust_stock');
@@ -341,7 +345,7 @@ export function InventoryPage({
     setSaving(true);
     setFormError(null);
     try {
-      await recordInventoryMovement({
+      const res = await recordInventoryMovementOfflineAware({
         organizationId: organization.id,
         productId,
         warehouseId,
@@ -354,7 +358,12 @@ export function InventoryPage({
         actorUid: userProfile.uid,
         actorName: userProfile.displayName,
       });
-      notify('Inventory movement recorded atomically.', 'success');
+      notify(
+        res.queued
+          ? 'Inventory movement saved locally (will sync when online).'
+          : 'Inventory movement recorded atomically.',
+        'success',
+      );
       setModalOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to record movement.');
@@ -388,6 +397,10 @@ export function InventoryPage({
 
   const handleSyncReorderAlerts = async () => {
     if (!organization) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to publish organization reorder alerts.', 'info');
+      return;
+    }
     setSyncingAlerts(true);
     try {
       const created = await syncReorderNotifications({
@@ -544,7 +557,7 @@ export function InventoryPage({
     setCountError(null);
     try {
       if (finalize) {
-        const res = await completeStockCount({
+        const res = await completeStockCountOfflineAware({
           organizationId: organization.id,
           existingCountId: editingCount?.id,
           existingReferenceNumber: editingCount?.referenceNumber,
@@ -563,11 +576,13 @@ export function InventoryPage({
           actorName: userProfile.displayName,
         });
         notify(
-          `Stock count ${res.referenceNumber} reconciled (${res.adjustedCount} variance adjustment${res.adjustedCount === 1 ? '' : 's'}).`,
+          res.queued
+            ? `Stock count ${res.referenceNumber} saved locally (${res.adjustedCount} variance adjustment${res.adjustedCount === 1 ? '' : 's'}). Will sync when online.`
+            : `Stock count ${res.referenceNumber} reconciled (${res.adjustedCount} variance adjustment${res.adjustedCount === 1 ? '' : 's'}).`,
           'success',
         );
       } else {
-        await saveStockCountDraft({
+        const draftRes = await saveStockCountDraftOfflineAware({
           organizationId: organization.id,
           existingCountId: editingCount?.id,
           existingReferenceNumber: editingCount?.referenceNumber,
@@ -588,8 +603,14 @@ export function InventoryPage({
           }),
           notes: countNotes,
           actorUid: userProfile.uid,
+          actorName: userProfile.displayName,
         });
-        notify('Stock count draft saved.', 'success');
+        notify(
+          draftRes.queued
+            ? 'Stock count draft saved locally (queued for sync).'
+            : 'Stock count draft saved.',
+          'success',
+        );
       }
       setConfirmReconcileOpen(false);
       setCountModalOpen(false);
@@ -624,6 +645,10 @@ export function InventoryPage({
     e.preventDefault();
     if (!organization || !userProfile || !canManageOrg) return;
     if (!whName.trim() || !whCode.trim()) return;
+    if (!navigator.onLine) {
+      notify('Connect to the internet to create or edit warehouses.', 'error');
+      return;
+    }
 
     setWhSaving(true);
     try {
@@ -1672,7 +1697,12 @@ export function InventoryPage({
                           </div>
                         </td>
                         <td className="px-4 py-3 capitalize font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                          {m.movementType.replace(/_/g, ' ')}
+                          <div>{m.movementType.replace(/_/g, ' ')}</div>
+                          {pendingEntityIds.has(m.id) && (
+                            <div className="normal-case text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                              Pending sync
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {warehouseNameMap.get(m.warehouseId) || m.warehouseId}
@@ -1742,6 +1772,11 @@ export function InventoryPage({
                       {m.targetWarehouseId
                         ? ` → ${warehouseNameMap.get(m.targetWarehouseId) || m.targetWarehouseId}`
                         : ''}
+                      {pendingEntityIds.has(m.id) && (
+                        <span className="normal-case font-medium text-amber-700 dark:text-amber-400">
+                          {' '}· Pending sync
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums">
                       <span>{formatDate(m.createdAt, settings?.dateFormat, settings?.timezone, true)}</span>

@@ -610,6 +610,7 @@ export async function recordInventoryMovement(params: {
   notifyLowStock?: boolean;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<void> {
   const qty = Math.abs(Number(params.quantity));
   if (!Number.isFinite(qty) || qty <= 0) {
@@ -617,7 +618,7 @@ export async function recordInventoryMovement(params: {
   }
 
   const productRef = doc(db, 'products', params.productId);
-  const movementId = makeEntityId('mov');
+  const movementId = params.preAllocatedId || makeEntityId('mov');
   const movementRef = doc(db, 'inventoryMovements', movementId);
 
   try {
@@ -774,6 +775,7 @@ export async function createOrUpdatePurchaseOrder(params: {
   totalAmount: number;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<string> {
   if (!params.supplierId) {
     throw new Error('Select a supplier for this purchase order.');
@@ -783,7 +785,7 @@ export async function createOrUpdatePurchaseOrder(params: {
   }
 
   const isEdit = Boolean(params.existingOrder);
-  const poId = params.existingOrder?.id || makeEntityId('po');
+  const poId = params.existingOrder?.id || params.preAllocatedId || makeEntityId('po');
   let orderNumber = params.existingOrder?.orderNumber || '';
   if (!orderNumber) {
     const seq = await allocateNextSequence(params.organizationId, 'PO');
@@ -907,6 +909,8 @@ export async function receivePurchaseOrder(params: {
   billDueDate?: string;
   actorUid: string;
   actorName: string;
+  preAllocatedReceiptId?: string;
+  preAllocatedBillId?: string;
 }): Promise<{ receiptId: string; receiptNumber: string; totalReceivedValue: number }> {
   const validLines = params.lines.filter((l) => Number(l.receiveQuantity) > 0);
   if (validLines.length === 0) {
@@ -921,14 +925,14 @@ export async function receivePurchaseOrder(params: {
     params.settings.documentPrefixes?.goodsReceived || 'GRN',
     grnSeq,
   );
-  const receiptId = makeEntityId('grn');
+  const receiptId = params.preAllocatedReceiptId || makeEntityId('grn');
 
   let billNumber = '';
   let billId = '';
   if (params.autoCreateBill && params.canManageBills) {
     const billSeq = await allocateNextSequence(params.organizationId, 'BILL');
     billNumber = formatDocumentNumber('BL', billSeq);
-    billId = makeEntityId('bill');
+    billId = params.preAllocatedBillId || makeEntityId('bill');
   }
 
   const poRef = doc(db, 'purchaseOrders', params.purchaseOrderId);
@@ -1231,6 +1235,7 @@ export async function createSupplierBill(params: {
   dueDate?: string;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<string> {
   const totalAmount = Math.max(0, Number(params.totalAmount) || 0);
   if (!params.supplierId) throw new Error('Select a supplier.');
@@ -1242,7 +1247,7 @@ export async function createSupplierBill(params: {
     billNumber = formatDocumentNumber('BL', seq);
   }
 
-  const billId = makeEntityId('bill');
+  const billId = params.preAllocatedId || makeEntityId('bill');
   const now = serverTimestamp();
 
   const batch = writeBatch(db);
@@ -1296,6 +1301,7 @@ export async function recordSupplierPayment(params: {
   reference: string;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<string> {
   const amount = Number(params.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -1304,7 +1310,7 @@ export async function recordSupplierPayment(params: {
 
   const paySeq = await allocateNextSequence(params.organizationId, 'SPAY');
   const paymentNumber = formatDocumentNumber('PAY', paySeq);
-  const paymentId = makeEntityId('spay');
+  const paymentId = params.preAllocatedId || makeEntityId('spay');
 
   const billRef = doc(db, 'supplierBills', params.billId);
   const payRef = doc(db, 'supplierPayments', paymentId);
@@ -1405,13 +1411,14 @@ export async function saveStockCountDraft(params: {
   }>;
   notes: string;
   actorUid: string;
+  preAllocatedId?: string;
 }): Promise<string> {
   if (!params.warehouseId) throw new Error('Select a warehouse for the stock count.');
   if (params.items.length === 0 || params.items.length > 100) {
     throw new Error('A stock count session supports between 1 and 100 items.');
   }
 
-  const countId = params.existingCountId || makeEntityId('sc');
+  const countId = params.existingCountId || params.preAllocatedId || makeEntityId('sc');
   let referenceNumber = params.existingReferenceNumber || '';
   if (!referenceNumber) {
     const seq = await allocateNextSequence(params.organizationId, 'SC');
@@ -1484,13 +1491,14 @@ export async function completeStockCount(params: {
   notifyLowStock?: boolean;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<{ countId: string; referenceNumber: string; adjustedCount: number }> {
   if (!params.warehouseId) throw new Error('Select a warehouse for the stock count.');
   if (params.items.length === 0 || params.items.length > 100) {
     throw new Error('A stock count session supports between 1 and 100 items.');
   }
 
-  const countId = params.existingCountId || makeEntityId('sc');
+  const countId = params.existingCountId || params.preAllocatedId || makeEntityId('sc');
   let referenceNumber = params.existingReferenceNumber || '';
   if (!referenceNumber) {
     const seq = await allocateNextSequence(params.organizationId, 'SC');
@@ -2063,6 +2071,7 @@ export async function createOrUpdateQuotation(params: {
   totalAmount: number;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<{ quotationId: string; quoteNumber: string }> {
   const cleanCustomerName = params.customerName.trim().slice(0, 160);
   if (!cleanCustomerName) throw new Error('Enter a customer name for the quotation.');
@@ -2071,7 +2080,7 @@ export async function createOrUpdateQuotation(params: {
   }
 
   const isEdit = Boolean(params.existingQuotation);
-  const quotationId = params.existingQuotation?.id || makeEntityId('qtn');
+  const quotationId = params.existingQuotation?.id || params.preAllocatedId || makeEntityId('qtn');
   let quoteNumber = params.existingQuotation?.quoteNumber || '';
   if (!quoteNumber) {
     const seq = await allocateNextSequence(params.organizationId, 'QTN');
@@ -2187,6 +2196,7 @@ export async function createOrUpdateSalesOrder(params: {
   totalAmount: number;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<{ salesOrderId: string; orderNumber: string }> {
   const cleanCustomerName = params.customerName.trim().slice(0, 160);
   if (!cleanCustomerName) throw new Error('Enter a customer name for the sales order.');
@@ -2195,7 +2205,7 @@ export async function createOrUpdateSalesOrder(params: {
   }
 
   const isEdit = Boolean(params.existingOrder);
-  const salesOrderId = params.existingOrder?.id || makeEntityId('so');
+  const salesOrderId = params.existingOrder?.id || params.preAllocatedId || makeEntityId('so');
   let orderNumber = params.existingOrder?.orderNumber || '';
   if (!orderNumber) {
     const seq = await allocateNextSequence(params.organizationId, 'SO');
@@ -2323,6 +2333,8 @@ export async function createSalesInvoice(params: {
   notes: string;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
+  preAllocatedPaymentId?: string;
 }): Promise<{
   invoiceId: string;
   invoiceNumber: string;
@@ -2347,7 +2359,7 @@ export async function createSalesInvoice(params: {
     params.settings.documentPrefixes?.invoice || 'INV',
     invSeq,
   );
-  const invoiceId = makeEntityId('inv');
+  const invoiceId = params.preAllocatedId || makeEntityId('inv');
 
   let paymentId: string | undefined;
   let receiptNumber: string | undefined;
@@ -2357,7 +2369,7 @@ export async function createSalesInvoice(params: {
       params.settings.documentPrefixes?.receipt || 'RCT',
       rctSeq,
     );
-    paymentId = makeEntityId('cpay');
+    paymentId = params.preAllocatedPaymentId || makeEntityId('cpay');
   }
 
   const invoiceRef = doc(db, 'invoices', invoiceId);
@@ -2647,6 +2659,7 @@ export async function recordCustomerPayment(params: {
   reference: string;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<{ paymentId: string; receiptNumber: string }> {
   const amount = Math.round((Number(params.amount) || 0) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -2658,7 +2671,7 @@ export async function recordCustomerPayment(params: {
     params.settings.documentPrefixes?.receipt || 'RCT',
     rctSeq,
   );
-  const paymentId = makeEntityId('cpay');
+  const paymentId = params.preAllocatedId || makeEntityId('cpay');
 
   const invoiceRef = doc(db, 'invoices', params.invoiceId);
   const paymentRef = doc(db, 'customerPayments', paymentId);
@@ -2767,6 +2780,7 @@ export async function processSalesReturn(params: {
   }>;
   actorUid: string;
   actorName: string;
+  preAllocatedId?: string;
 }): Promise<{ returnId: string; returnNumber: string; totalRefund: number }> {
   const validLines = params.lines.filter((l) => Number(l.returnQuantity) > 0);
   if (validLines.length === 0) {
@@ -2781,7 +2795,7 @@ export async function processSalesReturn(params: {
     params.settings.documentPrefixes?.creditNote || 'CN',
     cnSeq,
   );
-  const returnId = makeEntityId('ret');
+  const returnId = params.preAllocatedId || makeEntityId('ret');
 
   const invoiceRef = doc(db, 'invoices', params.invoiceId);
   const returnRef = doc(db, 'salesReturns', returnId);

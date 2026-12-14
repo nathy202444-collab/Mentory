@@ -44,10 +44,17 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isOfflineLikeError,
   OperationType,
 } from '../lib/firebase';
 import { toDate } from '../lib/formatters';
 import { bootstrapOrganization, writePlatformAuditLog } from '../lib/inventoryService';
+import {
+  clearOfflineAuthCache,
+  loadOfflineAuthCache,
+  saveOfflineAuthCache,
+} from '../lib/offlineDb';
+import { isDeviceOnline } from '../lib/offlineOperations';
 import type {
   AppNotification,
   Invitation,
@@ -277,8 +284,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profileLoading, setProfileLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const [cachedPlatformAdmin, setCachedPlatformAdmin] = useState(false);
+
   const syncedLoginSessionRef = useRef<string | null>(null);
   const workspaceLoadSeqRef = useRef(0);
+  const latestAuthCacheStateRef = useRef<{
+    userProfile: UserProfile | null;
+    organization: Organization | null;
+    settings: OrganizationSettings | null;
+    warehouses: Warehouse[];
+    platformSettings: PlatformSettings;
+    isPlatformAdmin: boolean;
+  }>({
+    userProfile: null,
+    organization: null,
+    settings: null,
+    warehouses: [],
+    platformSettings: DEFAULT_PLATFORM_SETTINGS,
+    isPlatformAdmin: false,
+  });
 
   const isBootstrappedAdmin = Boolean(
     firebaseUser?.email &&
@@ -288,8 +312,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isPlatformAdmin = Boolean(
     firebaseUser?.emailVerified &&
-      (isBootstrappedAdmin || platformAdminRecord?.status === 'active'),
+      (isBootstrappedAdmin || platformAdminRecord?.status === 'active' || cachedPlatformAdmin),
   );
+
+  useEffect(() => {
+    latestAuthCacheStateRef.current = {
+      userProfile,
+      organization,
+      settings,
+      warehouses,
+      platformSettings,
+      isPlatformAdmin,
+    };
+  }, [userProfile, organization, settings, warehouses, platformSettings, isPlatformAdmin]);
 
   const syncUserDocumentAfterAuth = useCallback(
     async (user: User, providerHint?: string, explicitName?: string): Promise<UserProfile | null> => {
@@ -396,6 +431,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const reqId = ++workspaceLoadSeqRef.current;
       setProfileLoading(true);
       setAuthError(null);
+
+      // Step 1: Hydrate immediately from IndexedDB auth cache so returning/offline sessions load without delay
+      const cached = await loadOfflineAuthCache(user.uid);
+      if (workspaceLoadSeqRef.current !== reqId) return;
+
+      if (cached) {
+        if (cached.platformSettings) {
+          setPlatformSettings({ ...DEFAULT_PLATFORM_SETTINGS, ...cached.platformSettings });
+        }
+        setCachedPlatformAdmin(Boolean(cached.isPlatformAdmin));
+        setUserProfile(cached.userProfile);
+        setOrganization(cached.organization);
+        setSettings(cached.settings);
+        setWarehouses(cached.warehouses || []);
+      }
+
+      if (!isDeviceOnline()) {
+        // Offline session: keep hydrated IndexedDB workspace cache without throwing network errors
+        if (workspaceLoadSeqRef.current === reqId) {
+          if (!cached && !user.emailVerified) {
+            setAuthError('You are offline. Connect to the internet to complete account verification.');
+          } else if (!cached) {
+            setAuthError('You are offline and this workspace has not been synced to this device yet.');
+          }
+          setProfileLoading(false);
+        }
+        return;
+      }
+
       try {
         if (user.emailVerified) {
           try {
@@ -403,17 +467,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (!tokenResult.claims.email_verified) {
               await user.getIdToken(true);
             }
-          } catch {
-            // Non-fatal token refresh guard
+          } catch (tokenErr) {
+            const code =
+              typeof tokenErr === 'object' && tokenErr !== null && 'code' in tokenErr
+                ? String((tokenErr as { code?: unknown }).code || '')
+                : '';
+            if (
+              code === 'auth/user-token-expired' ||
+              code === 'auth/user-disabled' ||
+              code === 'auth/invalid-user-token'
+            ) {
+              await clearOfflineAuthCache(user.uid);
+              await signOut(auth);
+              if (workspaceLoadSeqRef.current === reqId) {
+                setAuthError('Your session expired or was revoked. Please sign in again.');
+              }
+              return;
+            }
+            // Non-fatal transient token check
           }
         }
         if (workspaceLoadSeqRef.current !== reqId) return;
 
+        let resolvedPlatformSettings = platformSettings;
         // Check platformSettings/global while signed in
         try {
           const psSnap = await getDoc(doc(db, 'platformSettings', 'global'));
           if (psSnap.exists() && workspaceLoadSeqRef.current === reqId) {
-            setPlatformSettings({ ...DEFAULT_PLATFORM_SETTINGS, ...(psSnap.data() as PlatformSettings) });
+            resolvedPlatformSettings = {
+              ...DEFAULT_PLATFORM_SETTINGS,
+              ...(psSnap.data() as PlatformSettings),
+            };
+            setPlatformSettings(resolvedPlatformSettings);
           }
         } catch {
           // Non-fatal if platformSettings doc hasn't been initialized yet
@@ -447,6 +532,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
         setPlatformAdminRecord(adminDoc);
+        const resolvedIsPlatformAdmin = Boolean(
+          user.emailVerified &&
+            (user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ||
+              adminDoc?.status === 'active'),
+        );
+        setCachedPlatformAdmin(resolvedIsPlatformAdmin);
 
         let userSnap = await getDoc(doc(db, 'users', user.uid));
         let profile: UserProfile | null = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
@@ -511,6 +602,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           } else {
             setPendingInvitation(null);
           }
+          await saveOfflineAuthCache({
+            uid: user.uid,
+            email: deriveSafeEmail(user),
+            emailVerified: user.emailVerified,
+            userProfile: profile,
+            organization: null,
+            settings: null,
+            warehouses: [],
+            platformSettings: resolvedPlatformSettings,
+            isPlatformAdmin: resolvedIsPlatformAdmin,
+            updatedAt: Date.now(),
+          });
           return;
         }
 
@@ -537,20 +640,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ]);
 
         if (workspaceLoadSeqRef.current !== reqId) return;
-        if (orgSnap.exists()) {
-          setOrganization(orgSnap.data() as Organization);
-        } else {
-          setOrganization(null);
-        }
-        if (settingsSnap.exists()) {
-          setSettings(settingsSnap.data() as OrganizationSettings);
-        } else {
-          setSettings(null);
-        }
-        setWarehouses(whSnap.docs.map((d) => d.data() as Warehouse));
+        const resolvedOrg = orgSnap.exists() ? (orgSnap.data() as Organization) : null;
+        const resolvedSettings = settingsSnap.exists()
+          ? (settingsSnap.data() as OrganizationSettings)
+          : null;
+        const resolvedWarehouses = whSnap.docs.map((d) => d.data() as Warehouse);
+
+        setOrganization(resolvedOrg);
+        setSettings(resolvedSettings);
+        setWarehouses(resolvedWarehouses);
+
+        await saveOfflineAuthCache({
+          uid: user.uid,
+          email: deriveSafeEmail(user),
+          emailVerified: user.emailVerified,
+          userProfile: profile,
+          organization: resolvedOrg,
+          settings: resolvedSettings,
+          warehouses: resolvedWarehouses,
+          platformSettings: resolvedPlatformSettings,
+          isPlatformAdmin: resolvedIsPlatformAdmin,
+          updatedAt: Date.now(),
+        });
       } catch (error) {
         if (workspaceLoadSeqRef.current === reqId) {
-          setAuthError(mapFirebaseAuthError(error));
+          if (isOfflineLikeError(error) && cached) {
+            // Preserve hydrated IndexedDB session silently when network drops mid-load
+            setAuthError(null);
+          } else {
+            setAuthError(mapFirebaseAuthError(error));
+          }
         }
       } finally {
         if (workspaceLoadSeqRef.current === reqId) {
@@ -558,7 +677,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [syncUserDocumentAfterAuth],
+    [syncUserDocumentAfterAuth, platformSettings],
   );
 
   // Handle redirect results (e.g., Apple or Google redirect flow) + pending credential links
@@ -599,6 +718,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         void loadUserWorkspace(user);
       } else {
         syncedLoginSessionRef.current = null;
+        setCachedPlatformAdmin(false);
         setUserProfile(null);
         setOrganization(null);
         setSettings(null);
@@ -616,12 +736,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
 
+    const persistUpdatedCache = (partial: {
+      userProfile?: UserProfile | null;
+      organization?: Organization | null;
+      settings?: OrganizationSettings | null;
+    }) => {
+      const cur = latestAuthCacheStateRef.current;
+      void saveOfflineAuthCache({
+        uid: firebaseUser.uid,
+        email: deriveSafeEmail(firebaseUser),
+        emailVerified: firebaseUser.emailVerified,
+        userProfile: partial.userProfile !== undefined ? partial.userProfile : cur.userProfile,
+        organization: partial.organization !== undefined ? partial.organization : cur.organization,
+        settings: partial.settings !== undefined ? partial.settings : cur.settings,
+        warehouses: cur.warehouses,
+        platformSettings: cur.platformSettings,
+        isPlatformAdmin: cur.isPlatformAdmin,
+        updatedAt: Date.now(),
+      });
+    };
+
     const unsubUser = onSnapshot(
       doc(db, 'users', firebaseUser.uid),
       (snap) => {
-        if (snap.exists()) setUserProfile(snap.data() as UserProfile);
+        if (snap.exists()) {
+          const nextProfile = snap.data() as UserProfile;
+          setUserProfile(nextProfile);
+          if (!snap.metadata.fromCache) {
+            persistUpdatedCache({ userProfile: nextProfile });
+          }
+        }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`),
+      (err) => {
+        if (!isOfflineLikeError(err)) {
+          handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
+        }
+      },
     );
 
     const orgId = userProfile?.organizationId;
@@ -644,17 +794,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubOrg = onSnapshot(
       doc(db, 'organizations', orgId),
       (snap) => {
-        if (snap.exists()) setOrganization(snap.data() as Organization);
+        if (snap.exists()) {
+          const nextOrg = snap.data() as Organization;
+          setOrganization(nextOrg);
+          if (!snap.metadata.fromCache) {
+            persistUpdatedCache({ organization: nextOrg });
+          }
+        }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `organizations/${orgId}`),
+      (err) => {
+        if (!isOfflineLikeError(err)) {
+          handleFirestoreError(err, OperationType.GET, `organizations/${orgId}`);
+        }
+      },
     );
 
     const unsubSettings = onSnapshot(
       doc(db, 'organizationSettings', orgId),
       (snap) => {
-        if (snap.exists()) setSettings(snap.data() as OrganizationSettings);
+        if (snap.exists()) {
+          const nextSettings = snap.data() as OrganizationSettings;
+          setSettings(nextSettings);
+          if (!snap.metadata.fromCache) {
+            persistUpdatedCache({ settings: nextSettings });
+          }
+        }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `organizationSettings/${orgId}`),
+      (err) => {
+        if (!isOfflineLikeError(err)) {
+          handleFirestoreError(err, OperationType.GET, `organizationSettings/${orgId}`);
+        }
+      },
     );
 
     const unsubNotifs = onSnapshot(
@@ -669,7 +839,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
         setNotifications(sorted);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications'),
+      (err) => {
+        if (!isOfflineLikeError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'notifications');
+        }
+      },
     );
 
     return () => {
@@ -684,7 +858,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     userProfile?.organizationId,
     userProfile?.role,
     userProfile?.status,
-    organization,
+    organization?.id,
+    organization?.status,
   ]);
 
   const completePendingLinkIfAny = useCallback(async (user: User) => {
@@ -707,6 +882,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const registerWithEmail = useCallback(
     async (data: { fullName: string; email: string; password: string }) => {
       setAuthError(null);
+      if (!isDeviceOnline()) {
+        const msg = 'An internet connection is required to create a new account.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
       if (platformSettings.allowRegistration === false) {
         const msg = 'Public self-registration is currently disabled by the platform administrator.';
         setAuthError(msg);
@@ -736,6 +916,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithEmail = useCallback(
     async (data: { email: string; password: string; rememberMe: boolean }) => {
       setAuthError(null);
+      if (!isDeviceOnline()) {
+        const msg = 'An internet connection is required to sign in.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
       try {
         await setPersistence(
           auth,
@@ -756,6 +941,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    if (!isDeviceOnline()) {
+      const msg = 'An internet connection is required to sign in with Google.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
     if (platformSettings.allowGoogleAuth === false) {
       const msg = 'Google sign-in is currently disabled by the platform administrator.';
       setAuthError(msg);
@@ -800,6 +990,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithApple = useCallback(async () => {
     setAuthError(null);
+    if (!isDeviceOnline()) {
+      const msg = 'An internet connection is required to sign in with Apple.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
     if (platformSettings.allowAppleAuth === false) {
       const msg = 'Apple sign-in is currently disabled by the platform administrator.';
       setAuthError(msg);
@@ -844,6 +1039,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const sendResetPassword = useCallback(async (email: string) => {
     setAuthError(null);
+    if (!isDeviceOnline()) {
+      const msg = 'An internet connection is required to send password reset instructions.';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
     try {
       await sendPasswordResetEmail(auth, email.trim().toLowerCase());
     } catch (error: unknown) {
@@ -863,6 +1063,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const resendVerificationEmail = useCallback(async () => {
     if (!auth.currentUser) throw new Error('Must be signed in.');
+    if (!isDeviceOnline()) throw new Error('Connect to the internet to resend verification emails.');
     try {
       await sendEmailVerification(auth.currentUser);
     } catch (error) {
@@ -872,6 +1073,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAuthUser = useCallback(async (): Promise<boolean> => {
     if (!auth.currentUser) return false;
+    if (!isDeviceOnline()) throw new Error('Connect to the internet to verify your email status.');
     await auth.currentUser.reload();
     await auth.currentUser.getIdToken(true);
     setFirebaseUser(auth.currentUser);
@@ -888,6 +1090,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }) => {
       if (!auth.currentUser || !userProfile) {
         throw new Error('Must be signed in to update profile.');
+      }
+      if (!isDeviceOnline()) {
+        throw new Error('Connect to the internet to update your account profile.');
       }
       const cleanName = data.fullName.trim().slice(0, 120);
       if (!cleanName) throw new Error('Full name is required.');
@@ -928,6 +1133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const linkAuthProvider = useCallback(
     async (providerId: 'google.com' | 'apple.com') => {
       if (!auth.currentUser) throw new Error('Must be signed in.');
+      if (!isDeviceOnline()) throw new Error('Connect to the internet to link a sign-in provider.');
       try {
         const provider = providerId === 'google.com' ? googleProvider : appleProvider;
         const res = await linkWithPopup(auth.currentUser, provider);
@@ -944,6 +1150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (data: { currentPassword?: string; newPassword: string }) => {
       const user = auth.currentUser;
       if (!user || !user.email) throw new Error('Signed-in account with email is required.');
+      if (!isDeviceOnline()) throw new Error('Connect to the internet to update your password.');
       const hasPasswordProvider = (user.providerData || []).some(
         (p) => p?.providerId === 'password',
       );
@@ -970,6 +1177,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const requestAccountDeletion = useCallback(
     async (reason: string) => {
       if (!auth.currentUser || !userProfile) throw new Error('Must be signed in.');
+      if (!isDeviceOnline()) throw new Error('Connect to the internet to submit a deletion request.');
       await updateDoc(doc(db, 'users', auth.currentUser.uid), {
         accountStatus: 'pending_deletion',
         deletionRequestedAt: serverTimestamp(),
@@ -997,12 +1205,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const deleteOwnAccount = useCallback(async () => {
     const user = auth.currentUser;
     if (!user || !userProfile) throw new Error('Must be signed in.');
+    if (!isDeviceOnline()) throw new Error('Connect to the internet to delete your account.');
     if (userProfile.role === 'owner') {
       throw new Error(
         'Organization owners must transfer ownership or request deletion through an administrator.',
       );
     }
     try {
+      await clearOfflineAuthCache(user.uid);
       await deleteDoc(doc(db, 'users', user.uid));
       await deleteUser(user);
     } catch (error) {
@@ -1012,6 +1222,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     syncedLoginSessionRef.current = null;
+    await clearOfflineAuthCache(auth.currentUser?.uid);
     await signOut(auth);
   }, []);
 
@@ -1025,6 +1236,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }) => {
       if (!firebaseUser || !firebaseUser.email) {
         throw new Error('Must be signed in to initialize workspace.');
+      }
+      if (!isDeviceOnline()) {
+        throw new Error('Connect to the internet to initialize your business workspace.');
       }
       if (!firebaseUser.emailVerified) {
         throw new Error('Please verify your email address before creating a business workspace.');
@@ -1078,6 +1292,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const acceptPendingInvitation = useCallback(async () => {
     if (!firebaseUser || !firebaseUser.email || !pendingInvitation) {
       throw new Error('No pending invitation available.');
+    }
+    if (!isDeviceOnline()) {
+      throw new Error('Connect to the internet to accept a workspace invitation.');
     }
     if (!firebaseUser.emailVerified) {
       throw new Error('Please verify your email address before accepting a workspace invitation.');

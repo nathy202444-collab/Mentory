@@ -18,6 +18,7 @@ import {
   User as UserIcon,
   Users,
   Warehouse,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -80,7 +81,21 @@ export function AdminLayout({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -343,7 +358,18 @@ export function AdminLayout({
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1480px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 lg:p-6 max-w-[1480px] w-full mx-auto space-y-4">
+          {!isOnline && (
+            <div className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+              <WifiOff className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              <span>
+                Offline Mode — Admin Control Center queries and administrative changes require an
+                active internet connection.
+              </span>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

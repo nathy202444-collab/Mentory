@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   User as UserIcon,
+  WifiOff,
   Wrench,
   X,
 } from 'lucide-react';
@@ -24,6 +25,7 @@ import { ROLE_LABELS } from '../lib/automotiveSeeds';
 import { useAppRoute } from '../lib/router';
 import { MentoryLogoMark } from '../components/layout/AppShell';
 import { Modal } from '../components/ui/Modal';
+import { PWAInstallButton } from '../components/ui/PWAInstallButton';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 
 type AuthScreenMode = 'login' | 'signup' | 'forgot';
@@ -160,7 +162,21 @@ export function AuthGatePage() {
   const [submitting, setSubmitting] = useState(false);
   const [oauthSubmitting, setOauthSubmitting] = useState<'google' | 'apple' | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine,
+  );
   const submitGuardRef = useRef(false);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     setFormError(null);
@@ -383,7 +399,8 @@ export function AuthGatePage() {
 
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center items-center p-4 sm:p-6 relative">
-        <div className="fixed top-4 right-4 z-10">
+        <div className="fixed top-4 right-4 z-10 flex items-center gap-2">
+          <PWAInstallButton />
           <ThemeToggle />
         </div>
 
@@ -401,6 +418,19 @@ export function AuthGatePage() {
               </div>
             </div>
           </div>
+
+          {!isOnline && (
+            <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+              <WifiOff className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">You are currently offline</div>
+                <p className="mt-0.5 text-amber-800 dark:text-amber-300/90">
+                  Initial sign-in and account registration require an internet connection. Signed-in
+                  workspaces load automatically without internet.
+                </p>
+              </div>
+            </div>
+          )}
 
           {platformSettings.maintenanceMode && (
             <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
@@ -1034,7 +1064,8 @@ export function AuthGatePage() {
   if (needsEmailVerification || (route.kind === 'verify_email' && !firebaseUser.emailVerified)) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6 relative">
-        <div className="fixed top-4 right-4">
+        <div className="fixed top-4 right-4 flex items-center gap-2">
+          <PWAInstallButton />
           <ThemeToggle />
         </div>
         <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-7 space-y-5">

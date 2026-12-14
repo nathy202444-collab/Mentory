@@ -16,18 +16,21 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useOfflineSync } from '../context/OfflineSyncContext';
 import { exportRowsToCsv, formatCurrency, formatDate, toDate } from '../lib/formatters';
 import {
   computeInvoiceBalanceDue,
   computeInvoiceReturnedTotal,
-  createOrUpdateQuotation,
-  createOrUpdateSalesOrder,
-  createSalesInvoice,
-  processSalesReturn,
-  recordCustomerPayment,
-  updateQuotationStatus,
-  updateSalesOrderStatus,
 } from '../lib/inventoryService';
+import {
+  createOrUpdateQuotationOfflineAware,
+  createOrUpdateSalesOrderOfflineAware,
+  createSalesInvoiceOfflineAware,
+  processSalesReturnOfflineAware,
+  recordCustomerPaymentOfflineAware,
+  updateQuotationStatusOfflineAware,
+  updateSalesOrderStatusOfflineAware,
+} from '../lib/offlineOperations';
 import { generateBusinessDocumentPdf } from '../lib/pdfDocuments';
 import type {
   Customer,
@@ -122,6 +125,7 @@ export function SalesPage({
   onNavigate,
 }: SalesPageProps) {
   const { organization, settings, userProfile, warehouses, can } = useAuth();
+  const { pendingEntityIds } = useOfflineSync();
   const { notify } = useToast();
   const currency = settings?.currency || 'TZS';
 
@@ -483,7 +487,7 @@ export function SalesPage({
     setBuilderSaving(true);
     try {
       if (builderDocType === 'quotation') {
-        const res = await createOrUpdateQuotation({
+        const res = await createOrUpdateQuotationOfflineAware({
           organizationId: organization.id,
           settings,
           existingQuotation: editingQuotation
@@ -502,13 +506,13 @@ export function SalesPage({
           actorName: userProfile.displayName,
         });
         notify(
-          `Quotation ${res.quoteNumber} saved (${targetStatus === 'sent' ? 'Sent' : 'Draft'}). Stock unchanged.`,
+          `Quotation ${res.quoteNumber} ${res.queued ? 'saved locally (queued for sync)' : `saved (${targetStatus === 'sent' ? 'Sent' : 'Draft'})`}. Stock unchanged.`,
           'success',
         );
         setTab('quotations');
         setBuilderOpen(false);
       } else if (builderDocType === 'sales_order') {
-        const res = await createOrUpdateSalesOrder({
+        const res = await createOrUpdateSalesOrderOfflineAware({
           organizationId: organization.id,
           settings,
           existingOrder: editingSalesOrder
@@ -527,7 +531,7 @@ export function SalesPage({
           actorName: userProfile.displayName,
         });
         notify(
-          `Sales Order ${res.orderNumber} ${targetStatus === 'confirmed' ? 'confirmed' : 'saved as draft'}. Stock will deduct only when invoiced.`,
+          `Sales Order ${res.orderNumber} ${res.queued ? 'saved locally (queued for sync)' : targetStatus === 'confirmed' ? 'confirmed' : 'saved as draft'}. Stock will deduct only when invoiced.`,
           'success',
         );
         setTab('orders');
@@ -551,7 +555,7 @@ export function SalesPage({
           return;
         }
 
-        const res = await createSalesInvoice({
+        const res = await createSalesInvoiceOfflineAware({
           organizationId: organization.id,
           settings,
           warehouseId: fulfillmentWarehouseId,
@@ -572,9 +576,11 @@ export function SalesPage({
           actorName: userProfile.displayName,
         });
         notify(
-          res.receiptNumber
-            ? `Invoice ${res.invoiceNumber} & Receipt ${res.receiptNumber} issued. Stock deducted.`
-            : `Invoice ${res.invoiceNumber} issued on credit. Stock deducted.`,
+          res.queued
+            ? `Invoice ${res.invoiceNumber}${res.receiptNumber ? ` & Receipt ${res.receiptNumber}` : ''} saved offline. Local stock updated & queued for sync.`
+            : res.receiptNumber
+              ? `Invoice ${res.invoiceNumber} & Receipt ${res.receiptNumber} issued. Stock deducted.`
+              : `Invoice ${res.invoiceNumber} issued on credit. Stock deducted.`,
           'success',
         );
         setTab('invoices');
@@ -601,7 +607,7 @@ export function SalesPage({
     if (!organization || !settings || !userProfile || !payingInvoice || !canManageSales) return;
     setPaySaving(true);
     try {
-      const res = await recordCustomerPayment({
+      const res = await recordCustomerPaymentOfflineAware({
         organizationId: organization.id,
         settings,
         invoiceId: payingInvoice.id,
@@ -611,7 +617,12 @@ export function SalesPage({
         actorUid: userProfile.uid,
         actorName: userProfile.displayName,
       });
-      notify(`Payment receipt ${res.receiptNumber} recorded.`, 'success');
+      notify(
+        res.queued
+          ? `Payment receipt ${res.receiptNumber} saved offline (queued for sync).`
+          : `Payment receipt ${res.receiptNumber} recorded.`,
+        'success',
+      );
       setPaymentModalOpen(false);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to record customer payment.', 'error');
@@ -683,7 +694,7 @@ export function SalesPage({
 
     setReturnSaving(true);
     try {
-      const res = await processSalesReturn({
+      const res = await processSalesReturnOfflineAware({
         organizationId: organization.id,
         settings,
         invoiceId: returningInvoice.id,
@@ -693,7 +704,9 @@ export function SalesPage({
         actorName: userProfile.displayName,
       });
       notify(
-        `Credit Note ${res.returnNumber} processed (${formatCurrency(res.totalRefund, currency)}).`,
+        res.queued
+          ? `Credit Note ${res.returnNumber} saved offline (${formatCurrency(res.totalRefund, currency)}) & queued for sync.`
+          : `Credit Note ${res.returnNumber} processed (${formatCurrency(res.totalRefund, currency)}).`,
         'success',
       );
       setReturnModalOpen(false);
@@ -1368,7 +1381,12 @@ export function SalesPage({
                     return (
                       <tr key={inv.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-3 font-mono font-semibold text-slate-900">
-                          {inv.invoiceNumber}
+                          <div>{inv.invoiceNumber}</div>
+                          {pendingEntityIds.has(inv.id) && (
+                            <div className="font-sans text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                              Pending sync
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-medium text-slate-900">{inv.customerName}</div>
@@ -1528,14 +1546,28 @@ export function SalesPage({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void updateQuotationStatus({
+                                    void updateQuotationStatusOfflineAware({
                                       organizationId: organization!.id,
                                       quotationId: qtn.id,
                                       quoteNumber: qtn.quoteNumber,
                                       status: 'sent',
                                       actorUid: userProfile!.uid,
                                       actorName: userProfile!.displayName,
-                                    }).then(() => notify(`${qtn.quoteNumber} marked Sent.`, 'success'))
+                                    })
+                                      .then((res) =>
+                                        notify(
+                                          res.queued
+                                            ? `${qtn.quoteNumber} marked Sent offline (queued).`
+                                            : `${qtn.quoteNumber} marked Sent.`,
+                                          'success',
+                                        ),
+                                      )
+                                      .catch((err) =>
+                                        notify(
+                                          err instanceof Error ? err.message : 'Failed to update quotation.',
+                                          'error',
+                                        ),
+                                      )
                                   }
                                   className="inline-flex items-center gap-1 text-slate-700 hover:underline font-medium"
                                 >
@@ -1658,14 +1690,28 @@ export function SalesPage({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void updateSalesOrderStatus({
+                                    void updateSalesOrderStatusOfflineAware({
                                       organizationId: organization!.id,
                                       salesOrderId: so.id,
                                       orderNumber: so.orderNumber,
                                       status: 'confirmed',
                                       actorUid: userProfile!.uid,
                                       actorName: userProfile!.displayName,
-                                    }).then(() => notify(`${so.orderNumber} confirmed.`, 'success'))
+                                    })
+                                      .then((res) =>
+                                        notify(
+                                          res.queued
+                                            ? `${so.orderNumber} confirmed offline (queued).`
+                                            : `${so.orderNumber} confirmed.`,
+                                          'success',
+                                        ),
+                                      )
+                                      .catch((err) =>
+                                        notify(
+                                          err instanceof Error ? err.message : 'Failed to confirm sales order.',
+                                          'error',
+                                        ),
+                                      )
                                   }
                                   className="inline-flex items-center gap-1 text-slate-700 hover:underline font-medium"
                                 >
@@ -1686,14 +1732,28 @@ export function SalesPage({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void updateSalesOrderStatus({
+                                  void updateSalesOrderStatusOfflineAware({
                                     organizationId: organization!.id,
                                     salesOrderId: so.id,
                                     orderNumber: so.orderNumber,
                                     status: 'cancelled',
                                     actorUid: userProfile!.uid,
                                     actorName: userProfile!.displayName,
-                                  }).then(() => notify(`${so.orderNumber} cancelled.`, 'info'))
+                                  })
+                                    .then((res) =>
+                                      notify(
+                                        res.queued
+                                          ? `${so.orderNumber} cancelled offline (queued).`
+                                          : `${so.orderNumber} cancelled.`,
+                                        'info',
+                                      ),
+                                    )
+                                    .catch((err) =>
+                                      notify(
+                                        err instanceof Error ? err.message : 'Failed to cancel sales order.',
+                                        'error',
+                                      ),
+                                    )
                                 }
                                 className="text-red-700 hover:underline"
                               >

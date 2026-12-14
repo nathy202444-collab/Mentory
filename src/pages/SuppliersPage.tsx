@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
   Edit2,
@@ -13,9 +12,14 @@ import {
   Truck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { formatCurrency, formatDate } from '../lib/formatters';
-import { makeEntityId, writeAuditLog } from '../lib/inventoryService';
+import { makeEntityId } from '../lib/inventoryService';
+import {
+  linkSupplierProductOfflineAware,
+  patchEntityImageOfflineAware,
+  saveSupplierOfflineAware,
+  unlinkSupplierProductOfflineAware,
+} from '../lib/offlineOperations';
 import type { Product, PurchaseOrder, Supplier, SupplierProduct } from '../types/mentory';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { ImageUploader } from '../components/ui/ImageUploader';
@@ -180,62 +184,43 @@ export function SuppliersPage({
 
     setSaving(true);
     try {
-      const payload = {
-        name: name.trim().slice(0, 160),
-        contactPerson: contactPerson.trim().slice(0, 120),
-        phone: phone.trim().slice(0, 40),
-        email: email.trim().slice(0, 160),
-        address: address.trim().slice(0, 300),
-        city: city.trim().slice(0, 100),
-        country: country.trim().slice(0, 100),
-        taxId: taxId.trim().slice(0, 80),
-        paymentTerms: paymentTerms.trim().slice(0, 120),
-        deliveryLeadDays: Math.max(0, Number(deliveryLeadDays) || 0),
-        reliabilityRating: Math.min(5, Math.max(1, Number(reliabilityRating) || 4)),
-        qualityObservations: qualityObservations.trim().slice(0, 1000),
-        notes: notes.trim().slice(0, 1500),
-        logoStoragePath,
-        logoAssetId,
-        status,
-        updatedAt: serverTimestamp(),
-      };
-
-      if (editingSupplier) {
-        await updateDoc(doc(db, 'suppliers', editingSupplier.id), payload);
-        await writeAuditLog({
-          organizationId: organization.id,
-          action: 'SUPPLIER_UPDATED',
-          entityType: 'supplier',
-          entityId: editingSupplier.id,
-          summary: `Updated supplier "${payload.name}".`,
-          actorUid: userProfile.uid,
-          actorName: userProfile.displayName,
-        });
-        notify('Supplier updated.', 'success');
-      } else {
-        await setDoc(doc(db, 'suppliers', draftId), {
-          ...payload,
-          id: draftId,
-          organizationId: organization.id,
-          totalPurchaseValue: 0,
-          outstandingBalance: 0,
-          createdBy: userProfile.uid,
-          createdAt: serverTimestamp(),
-        });
-        await writeAuditLog({
-          organizationId: organization.id,
-          action: 'SUPPLIER_CREATED',
-          entityType: 'supplier',
-          entityId: draftId,
-          summary: `Registered supplier "${payload.name}".`,
-          actorUid: userProfile.uid,
-          actorName: userProfile.displayName,
-        });
-        notify('Supplier registered.', 'success');
-      }
+      const targetId = editingSupplier ? editingSupplier.id : draftId;
+      const res = await saveSupplierOfflineAware({
+        organizationId: organization.id,
+        supplierId: targetId,
+        isEdit: Boolean(editingSupplier),
+        data: {
+          name: name.trim().slice(0, 160),
+          contactPerson: contactPerson.trim().slice(0, 120),
+          phone: phone.trim().slice(0, 40),
+          email: email.trim().slice(0, 160),
+          address: address.trim().slice(0, 300),
+          city: city.trim().slice(0, 100),
+          country: country.trim().slice(0, 100),
+          taxId: taxId.trim().slice(0, 80),
+          paymentTerms: paymentTerms.trim().slice(0, 120),
+          deliveryLeadDays: Math.max(0, Number(deliveryLeadDays) || 0),
+          reliabilityRating: Math.min(5, Math.max(1, Number(reliabilityRating) || 4)),
+          qualityObservations: qualityObservations.trim().slice(0, 1000),
+          notes: notes.trim().slice(0, 1500),
+          logoStoragePath,
+          logoAssetId,
+          status,
+        },
+        actorUid: userProfile.uid,
+        actorName: userProfile.displayName,
+      });
+      notify(
+        res.queued
+          ? `Supplier ${editingSupplier ? 'updated' : 'saved'} locally. Will sync when online.`
+          : editingSupplier
+            ? 'Supplier updated.'
+            : 'Supplier registered.',
+        res.queued ? 'info' : 'success',
+      );
       setModalOpen(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `suppliers/${draftId}`);
+      notify(err instanceof Error ? err.message : 'Failed to save supplier', 'error');
     } finally {
       setSaving(false);
     }
@@ -243,47 +228,54 @@ export function SuppliersPage({
 
   const handleLinkProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!organization || !selectedSupplier || !linkProductId || !canManage) return;
+    if (!organization || !userProfile || !selectedSupplier || !linkProductId || !canManage) return;
     const cost = Math.max(0, Number(linkLastCost) || 0);
     const linkId = `${selectedSupplier.id}_${linkProductId}`.slice(0, 128);
     setSaving(true);
     try {
-      await setDoc(doc(db, 'supplierProducts', linkId), {
-        id: linkId,
+      const res = await linkSupplierProductOfflineAware({
         organizationId: organization.id,
+        linkId,
         supplierId: selectedSupplier.id,
+        supplierName: selectedSupplier.name,
         productId: linkProductId,
         supplierSku: linkSupplierSku.trim().slice(0, 80),
         lastCost: cost,
         leadTimeDays: Math.max(0, Number(linkLeadDays) || 0),
         isPreferred: linkPreferred,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        actorUid: userProfile.uid,
+        actorName: userProfile.displayName,
       });
-      if (linkPreferred) {
-        await updateDoc(doc(db, 'products', linkProductId), {
-          preferredSupplierId: selectedSupplier.id,
-          preferredSupplierName: selectedSupplier.name,
-          updatedAt: serverTimestamp(),
-        });
-      }
       setLinkModalOpen(false);
       setLinkProductId('');
       setLinkSupplierSku('');
-      notify('Product linked to supplier.', 'success');
+      notify(
+        res.queued
+          ? 'Product linked locally. Will sync when online.'
+          : 'Product linked to supplier.',
+        res.queued ? 'info' : 'success',
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `supplierProducts/${linkId}`);
+      notify(err instanceof Error ? err.message : 'Failed to link product', 'error');
     } finally {
       setSaving(false);
     }
   };
 
   const handleConfirmUnlink = async () => {
-    if (!unlinkTarget) return;
+    if (!unlinkTarget || !organization || !userProfile) return;
     setUnlinking(true);
     try {
-      await deleteDoc(doc(db, 'supplierProducts', unlinkTarget.id));
-      notify('Supplier link removed.', 'info');
+      const res = await unlinkSupplierProductOfflineAware({
+        organizationId: organization.id,
+        linkId: unlinkTarget.id,
+        actorUid: userProfile.uid,
+        actorName: userProfile.displayName,
+      });
+      notify(
+        res.queued ? 'Supplier link removed locally. Will sync when online.' : 'Supplier link removed.',
+        'info',
+      );
       setUnlinkTarget(null);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to unlink spare part.', 'error');
@@ -953,22 +945,30 @@ export function SuppliersPage({
               onUploaded={async ({ storagePath, assetId }) => {
                 setLogoStoragePath(storagePath);
                 setLogoAssetId(assetId);
-                if (editingSupplier) {
-                  await updateDoc(doc(db, 'suppliers', editingSupplier.id), {
-                    logoStoragePath: storagePath,
-                    logoAssetId: assetId,
-                    updatedAt: serverTimestamp(),
+                if (editingSupplier && organization && userProfile) {
+                  await patchEntityImageOfflineAware({
+                    organizationId: organization.id,
+                    collectionName: 'suppliers',
+                    entityId: editingSupplier.id,
+                    storagePath,
+                    assetId,
+                    actorUid: userProfile.uid,
+                    actorName: userProfile.displayName,
                   });
                 }
               }}
               onDeleted={async () => {
                 setLogoStoragePath('');
                 setLogoAssetId('');
-                if (editingSupplier) {
-                  await updateDoc(doc(db, 'suppliers', editingSupplier.id), {
-                    logoStoragePath: '',
-                    logoAssetId: '',
-                    updatedAt: serverTimestamp(),
+                if (editingSupplier && organization && userProfile) {
+                  await patchEntityImageOfflineAware({
+                    organizationId: organization.id,
+                    collectionName: 'suppliers',
+                    entityId: editingSupplier.id,
+                    storagePath: '',
+                    assetId: '',
+                    actorUid: userProfile.uid,
+                    actorName: userProfile.displayName,
                   });
                 }
               }}

@@ -31,6 +31,7 @@ import { useAuth } from '../../context/AuthContext';
 import { ROLE_LABELS } from '../../lib/automotiveSeeds';
 import { db } from '../../lib/firebase';
 import { formatDate } from '../../lib/formatters';
+import { loadPreference, savePreference } from '../../lib/offlineDb';
 import { useAppRoute } from '../../lib/router';
 import type {
   Category,
@@ -40,9 +41,11 @@ import type {
   Supplier,
   SupplierBill,
 } from '../../types/mentory';
+import { PWAInstallButton } from '../ui/PWAInstallButton';
 import { SignedImage } from '../ui/SignedImage';
 import { ThemeToggle } from '../ui/ThemeToggle';
 import { NotificationsCenterModal } from './NotificationsCenterModal';
+import { SyncStatusIndicator } from './SyncStatusIndicator';
 
 interface AppShellProps {
   activeModule: NavModuleId;
@@ -157,11 +160,24 @@ export function AppShell({
   const profileRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let active = true;
+    void loadPreference<boolean>('mentory_sidebar_collapsed').then((saved) => {
+      if (active && typeof saved === 'boolean') {
+        setCollapsed(saved);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     try {
       localStorage.setItem('mentory_sidebar_collapsed', String(collapsed));
     } catch {
       // Ignore storage failures
     }
+    void savePreference('mentory_sidebar_collapsed', collapsed);
   }, [collapsed]);
 
   useEffect(() => {
@@ -235,6 +251,7 @@ export function AppShell({
   }, [globalQuery, products, categories, suppliers, canBrowseSuppliers]);
 
   const markNotificationRead = async (notifId: string) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     try {
       await updateDoc(doc(db, 'notifications', notifId), { isRead: true });
     } catch {
@@ -613,6 +630,8 @@ export function AppShell({
               )}
             </div>
 
+            <SyncStatusIndicator />
+            <PWAInstallButton compact />
             <ThemeToggle />
 
             {/* Notifications */}

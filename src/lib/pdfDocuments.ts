@@ -1,5 +1,11 @@
 import { jsPDF } from 'jspdf';
 import { formatCurrency } from './formatters';
+import {
+  extractLocalMediaId,
+  getPendingMedia,
+  isLocalMediaUri,
+  loadCachedImageBlob,
+} from './offlineDb';
 import { resolveSignedUrls } from './storageClient';
 import type { Organization, OrganizationSettings } from '../types/mentory';
 
@@ -38,13 +44,28 @@ async function loadLogoPngDataUrl(
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
   if (!storagePath) return null;
   try {
-    const signed = await resolveSignedUrls([storagePath]);
-    const url = signed[storagePath];
-    if (!url) return null;
+    let blob: Blob | null = null;
 
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const blob = await response.blob();
+    if (isLocalMediaUri(storagePath)) {
+      const rec = await getPendingMedia(extractLocalMediaId(storagePath));
+      blob = rec?.blob || null;
+    } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      blob = await loadCachedImageBlob(storagePath);
+    } else {
+      const signed = await resolveSignedUrls([storagePath]);
+      const url = signed[storagePath];
+      if (url) {
+        const response = await fetch(url).catch(() => null);
+        if (response?.ok) {
+          blob = await response.blob();
+        }
+      }
+      if (!blob) {
+        blob = await loadCachedImageBlob(storagePath);
+      }
+    }
+
+    if (!blob) return null;
     const objectUrl = URL.createObjectURL(blob);
 
     try {

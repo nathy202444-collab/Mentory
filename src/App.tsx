@@ -1,10 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { ArrowLeft, Loader2, LogOut, ShieldAlert } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { OfflineSyncProvider } from './context/OfflineSyncContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { db, handleFirestoreError, OperationType } from './lib/firebase';
+import { db, handleFirestoreError, isOfflineLikeError, OperationType } from './lib/firebase';
 import { toDate } from './lib/formatters';
+import {
+  listSyncQueue,
+  loadAllSnapshotsForOrg,
+  saveSnapshotCollection,
+  subscribeSyncQueueChanged,
+  type SyncCollectionName,
+  type SyncQueueItem,
+} from './lib/offlineDb';
+import { subscribeLocalSnapshotsUpdated } from './lib/offlineOperations';
 import { useAppRoute } from './lib/router';
 import type {
   AdminNavModuleId,
@@ -63,6 +73,126 @@ function sortNewestFirst<T extends { createdAt?: unknown; updatedAt?: unknown }>
     const bMs = toDate(b.updatedAt || b.createdAt)?.getTime() || 0;
     return bMs - aMs;
   });
+}
+
+function getProtectedCollectionsForSyncItem(item: SyncQueueItem): SyncCollectionName[] {
+  const cols = new Set<SyncCollectionName>();
+  for (const ref of item.entityRefs || []) {
+    if (ref.collection !== 'organizations' && ref.collection !== 'users') {
+      cols.add(ref.collection);
+    }
+  }
+  switch (item.operationType) {
+    case 'CREATE_PRODUCT':
+      cols.add('products');
+      cols.add('inventoryMovements');
+      cols.add('categories');
+      cols.add('auditLogs');
+      break;
+    case 'UPDATE_PRODUCT':
+      cols.add('products');
+      cols.add('auditLogs');
+      break;
+    case 'RECORD_MOVEMENT':
+      cols.add('products');
+      cols.add('inventoryMovements');
+      cols.add('auditLogs');
+      break;
+    case 'SAVE_STOCK_COUNT_DRAFT':
+      cols.add('stockCounts');
+      break;
+    case 'COMPLETE_STOCK_COUNT':
+      cols.add('stockCounts');
+      cols.add('products');
+      cols.add('inventoryMovements');
+      cols.add('auditLogs');
+      break;
+    case 'CREATE_QUOTATION':
+    case 'UPDATE_QUOTATION':
+    case 'UPDATE_QUOTATION_STATUS':
+      cols.add('quotations');
+      break;
+    case 'CREATE_SALES_ORDER':
+      cols.add('salesOrders');
+      cols.add('quotations');
+      break;
+    case 'UPDATE_SALES_ORDER':
+    case 'UPDATE_SALES_ORDER_STATUS':
+      cols.add('salesOrders');
+      break;
+    case 'CREATE_INVOICE':
+      cols.add('invoices');
+      cols.add('customerPayments');
+      cols.add('products');
+      cols.add('inventoryMovements');
+      cols.add('customers');
+      cols.add('salesOrders');
+      cols.add('quotations');
+      cols.add('auditLogs');
+      break;
+    case 'RECORD_CUSTOMER_PAYMENT':
+      cols.add('customerPayments');
+      cols.add('invoices');
+      cols.add('customers');
+      break;
+    case 'PROCESS_SALES_RETURN':
+      cols.add('salesReturns');
+      cols.add('invoices');
+      cols.add('products');
+      cols.add('inventoryMovements');
+      cols.add('customers');
+      break;
+    case 'CREATE_CUSTOMER':
+    case 'UPDATE_CUSTOMER':
+      cols.add('customers');
+      break;
+    case 'CREATE_CATEGORY':
+    case 'UPDATE_CATEGORY':
+      cols.add('categories');
+      break;
+    case 'CREATE_SUPPLIER':
+    case 'UPDATE_SUPPLIER':
+      cols.add('suppliers');
+      break;
+    case 'LINK_SUPPLIER_PRODUCT':
+      cols.add('supplierProducts');
+      cols.add('products');
+      break;
+    case 'UNLINK_SUPPLIER_PRODUCT':
+      cols.add('supplierProducts');
+      break;
+    case 'CREATE_PURCHASE_ORDER':
+    case 'UPDATE_PURCHASE_ORDER':
+    case 'UPDATE_PURCHASE_ORDER_STATUS':
+      cols.add('purchaseOrders');
+      break;
+    case 'RECEIVE_PURCHASE_ORDER':
+      cols.add('purchaseReceipts');
+      cols.add('purchaseOrders');
+      cols.add('products');
+      cols.add('inventoryMovements');
+      cols.add('supplierBills');
+      cols.add('suppliers');
+      break;
+    case 'CREATE_SUPPLIER_BILL':
+      cols.add('supplierBills');
+      cols.add('suppliers');
+      break;
+    case 'RECORD_SUPPLIER_PAYMENT':
+      cols.add('supplierPayments');
+      cols.add('supplierBills');
+      cols.add('suppliers');
+      break;
+    case 'UPLOAD_MEDIA':
+    case 'DELETE_MEDIA':
+      if (item.payload?.entityType === 'products') cols.add('products');
+      if (item.payload?.entityType === 'categories') cols.add('categories');
+      if (item.payload?.entityType === 'suppliers') cols.add('suppliers');
+      break;
+    default:
+      break;
+  }
+  return Array.from(cols);
 }
 
 function AdminControlCenter({
@@ -185,159 +315,265 @@ function MentoryWorkspace() {
     }
   }, [isActiveUser, activeModule, canAccessModule]);
 
+  const pendingCollectionsRef = useRef<Set<SyncCollectionName>>(new Set());
+  const deferredSnapshotsRef = useRef<
+    Partial<
+      Record<
+        SyncCollectionName,
+        { raw: unknown[]; apply: () => void }
+      >
+    >
+  >({});
+
+  const applySnapshotsMap = useCallback(
+    (
+      snaps: Partial<Record<SyncCollectionName, unknown[]>>,
+      onlyCollections?: SyncCollectionName[],
+    ) => {
+      const shouldApply = (name: SyncCollectionName) =>
+        (!onlyCollections || onlyCollections.includes(name)) && snaps[name] !== undefined;
+
+      if (shouldApply('categories')) setCategories((snaps.categories as Category[]) || []);
+      if (shouldApply('products')) setProducts((snaps.products as Product[]) || []);
+      if (shouldApply('suppliers')) setSuppliers((snaps.suppliers as Supplier[]) || []);
+      if (shouldApply('supplierProducts'))
+        setSupplierProducts((snaps.supplierProducts as SupplierProduct[]) || []);
+      if (shouldApply('inventoryMovements'))
+        setMovements(sortNewestFirst((snaps.inventoryMovements as InventoryMovement[]) || []));
+      if (shouldApply('stockCounts'))
+        setStockCounts(sortNewestFirst((snaps.stockCounts as StockCount[]) || []));
+      if (shouldApply('customers')) setCustomers((snaps.customers as Customer[]) || []);
+      if (shouldApply('quotations'))
+        setQuotations(sortNewestFirst((snaps.quotations as Quotation[]) || []));
+      if (shouldApply('salesOrders'))
+        setSalesOrders(sortNewestFirst((snaps.salesOrders as SalesOrder[]) || []));
+      if (shouldApply('invoices'))
+        setInvoices(sortNewestFirst((snaps.invoices as Invoice[]) || []));
+      if (shouldApply('customerPayments'))
+        setCustomerPayments(sortNewestFirst((snaps.customerPayments as CustomerPayment[]) || []));
+      if (shouldApply('salesReturns'))
+        setSalesReturns(sortNewestFirst((snaps.salesReturns as SalesReturn[]) || []));
+      if (shouldApply('purchaseOrders'))
+        setPurchaseOrders(sortNewestFirst((snaps.purchaseOrders as PurchaseOrder[]) || []));
+      if (shouldApply('purchaseReceipts'))
+        setPurchaseReceipts(sortNewestFirst((snaps.purchaseReceipts as PurchaseReceipt[]) || []));
+      if (shouldApply('supplierBills'))
+        setSupplierBills(sortNewestFirst((snaps.supplierBills as SupplierBill[]) || []));
+      if (shouldApply('supplierPayments'))
+        setSupplierPayments(sortNewestFirst((snaps.supplierPayments as SupplierPayment[]) || []));
+      if (shouldApply('auditLogs'))
+        setAuditLogs(sortNewestFirst((snaps.auditLogs as AuditLog[]) || []));
+    },
+    [],
+  );
+
+  // Hydrate immediately from IndexedDB snapshots and listen for local offline mutations + sync queue changes
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !hasValidOrg || !isActiveUser || !orgId) return;
+    let cancelled = false;
+
+    const refreshProtectedCollections = async () => {
+      const items = await listSyncQueue(orgId);
+      const nextSet = new Set<SyncCollectionName>();
+      for (const item of items) {
+        for (const col of getProtectedCollectionsForSyncItem(item)) {
+          nextSet.add(col);
+        }
+      }
+      if (!cancelled) {
+        pendingCollectionsRef.current = nextSet;
+        // Flush any server snapshots that arrived while a collection had pending queued changes
+        const deferredEntries = Object.entries(deferredSnapshotsRef.current) as Array<
+          [SyncCollectionName, { raw: unknown[]; apply: () => void } | undefined]
+        >;
+        for (const [col, entry] of deferredEntries) {
+          if (entry && !nextSet.has(col)) {
+            delete deferredSnapshotsRef.current[col];
+            entry.apply();
+            void saveSnapshotCollection(orgId, col, entry.raw);
+          }
+        }
+      }
+    };
+
+    void refreshProtectedCollections();
+    void loadAllSnapshotsForOrg(orgId).then((snaps) => {
+      if (!cancelled) {
+        applySnapshotsMap(snaps);
+      }
+    });
+
+    const unsubLocal = subscribeLocalSnapshotsUpdated((targetOrgId, collections) => {
+      if (targetOrgId !== orgId || cancelled) return;
+      void refreshProtectedCollections().then(() =>
+        loadAllSnapshotsForOrg(orgId).then((snaps) => {
+          if (!cancelled) applySnapshotsMap(snaps, collections);
+        }),
+      );
+    });
+
+    const unsubQueue = subscribeSyncQueueChanged(() => {
+      void refreshProtectedCollections();
+    });
+
+    return () => {
+      cancelled = true;
+      unsubLocal();
+      unsubQueue();
+    };
+  }, [authReady, firebaseUser, orgId, hasValidOrg, isActiveUser, applySnapshotsMap]);
+
   useEffect(() => {
     if (!authReady || !firebaseUser || !hasValidOrg || !isActiveUser) return;
 
     const unsubs: Array<() => void> = [];
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'categories'), where('organizationId', '==', orgId), limit(100)),
-        (snap) => setCategories(snap.docs.map((d) => d.data() as Category)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'categories'),
-      ),
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'products'), where('organizationId', '==', orgId), limit(500)),
-        (snap) => setProducts(snap.docs.map((d) => d.data() as Product)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'products'),
-      ),
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'suppliers'), where('organizationId', '==', orgId), limit(200)),
-        (snap) => setSuppliers(snap.docs.map((d) => d.data() as Supplier)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'suppliers'),
-      ),
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'supplierProducts'), where('organizationId', '==', orgId), limit(500)),
-        (snap) => setSupplierProducts(snap.docs.map((d) => d.data() as SupplierProduct)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'supplierProducts'),
-      ),
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'inventoryMovements'),
-          where('organizationId', '==', orgId),
-          limit(300),
+    const bindCollection = <T,>(
+      collectionName: SyncCollectionName,
+      qRef: ReturnType<typeof query>,
+      setter: (rows: T[]) => void,
+      sortRows?: (rows: T[]) => T[],
+    ) => {
+      unsubs.push(
+        onSnapshot(
+          qRef,
+          (snap) => {
+            const raw = snap.docs.map((d) => d.data() as T);
+            const next = sortRows ? sortRows(raw) : raw;
+            if (pendingCollectionsRef.current.has(collectionName)) {
+              if (!snap.metadata.fromCache) {
+                deferredSnapshotsRef.current[collectionName] = {
+                  raw,
+                  apply: () => setter(next),
+                };
+              }
+              return;
+            }
+            delete deferredSnapshotsRef.current[collectionName];
+            setter(next);
+            if (!snap.metadata.fromCache || typeof navigator === 'undefined' || navigator.onLine) {
+              void saveSnapshotCollection(orgId, collectionName, raw);
+            }
+          },
+          (err) => {
+            if (!isOfflineLikeError(err)) {
+              handleFirestoreError(err, OperationType.LIST, collectionName);
+            }
+          },
         ),
-        (snap) =>
-          setMovements(sortNewestFirst(snap.docs.map((d) => d.data() as InventoryMovement))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'inventoryMovements'),
-      ),
+      );
+    };
+
+    bindCollection<Category>(
+      'categories',
+      query(collection(db, 'categories'), where('organizationId', '==', orgId), limit(100)),
+      setCategories,
+    );
+    bindCollection<Product>(
+      'products',
+      query(collection(db, 'products'), where('organizationId', '==', orgId), limit(500)),
+      setProducts,
+    );
+    bindCollection<Supplier>(
+      'suppliers',
+      query(collection(db, 'suppliers'), where('organizationId', '==', orgId), limit(200)),
+      setSuppliers,
+    );
+    bindCollection<SupplierProduct>(
+      'supplierProducts',
+      query(collection(db, 'supplierProducts'), where('organizationId', '==', orgId), limit(500)),
+      setSupplierProducts,
+    );
+    bindCollection<InventoryMovement>(
+      'inventoryMovements',
+      query(collection(db, 'inventoryMovements'), where('organizationId', '==', orgId), limit(300)),
+      setMovements,
+      sortNewestFirst,
     );
 
     if (canAdjustStock) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'stockCounts'), where('organizationId', '==', orgId), limit(100)),
-          (snap) => setStockCounts(sortNewestFirst(snap.docs.map((d) => d.data() as StockCount))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'stockCounts'),
-        ),
+      bindCollection<StockCount>(
+        'stockCounts',
+        query(collection(db, 'stockCounts'), where('organizationId', '==', orgId), limit(100)),
+        setStockCounts,
+        sortNewestFirst,
       );
     }
 
     if (canReadSales) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'customers'), where('organizationId', '==', orgId), limit(300)),
-          (snap) => setCustomers(snap.docs.map((d) => d.data() as Customer)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'customers'),
-        ),
+      bindCollection<Customer>(
+        'customers',
+        query(collection(db, 'customers'), where('organizationId', '==', orgId), limit(300)),
+        setCustomers,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'quotations'), where('organizationId', '==', orgId), limit(300)),
-          (snap) => setQuotations(sortNewestFirst(snap.docs.map((d) => d.data() as Quotation))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'quotations'),
-        ),
+      bindCollection<Quotation>(
+        'quotations',
+        query(collection(db, 'quotations'), where('organizationId', '==', orgId), limit(300)),
+        setQuotations,
+        sortNewestFirst,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'salesOrders'), where('organizationId', '==', orgId), limit(300)),
-          (snap) => setSalesOrders(sortNewestFirst(snap.docs.map((d) => d.data() as SalesOrder))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'salesOrders'),
-        ),
+      bindCollection<SalesOrder>(
+        'salesOrders',
+        query(collection(db, 'salesOrders'), where('organizationId', '==', orgId), limit(300)),
+        setSalesOrders,
+        sortNewestFirst,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'invoices'), where('organizationId', '==', orgId), limit(300)),
-          (snap) => setInvoices(sortNewestFirst(snap.docs.map((d) => d.data() as Invoice))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'invoices'),
-        ),
+      bindCollection<Invoice>(
+        'invoices',
+        query(collection(db, 'invoices'), where('organizationId', '==', orgId), limit(300)),
+        setInvoices,
+        sortNewestFirst,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'customerPayments'), where('organizationId', '==', orgId), limit(300)),
-          (snap) =>
-            setCustomerPayments(sortNewestFirst(snap.docs.map((d) => d.data() as CustomerPayment))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'customerPayments'),
-        ),
+      bindCollection<CustomerPayment>(
+        'customerPayments',
+        query(collection(db, 'customerPayments'), where('organizationId', '==', orgId), limit(300)),
+        setCustomerPayments,
+        sortNewestFirst,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'salesReturns'), where('organizationId', '==', orgId), limit(300)),
-          (snap) => setSalesReturns(sortNewestFirst(snap.docs.map((d) => d.data() as SalesReturn))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'salesReturns'),
-        ),
+      bindCollection<SalesReturn>(
+        'salesReturns',
+        query(collection(db, 'salesReturns'), where('organizationId', '==', orgId), limit(300)),
+        setSalesReturns,
+        sortNewestFirst,
       );
     }
 
     if (canReadPurchases) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'purchaseOrders'), where('organizationId', '==', orgId), limit(300)),
-          (snap) =>
-            setPurchaseOrders(sortNewestFirst(snap.docs.map((d) => d.data() as PurchaseOrder))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'purchaseOrders'),
-        ),
+      bindCollection<PurchaseOrder>(
+        'purchaseOrders',
+        query(collection(db, 'purchaseOrders'), where('organizationId', '==', orgId), limit(300)),
+        setPurchaseOrders,
+        sortNewestFirst,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'purchaseReceipts'), where('organizationId', '==', orgId), limit(300)),
-          (snap) =>
-            setPurchaseReceipts(sortNewestFirst(snap.docs.map((d) => d.data() as PurchaseReceipt))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'purchaseReceipts'),
-        ),
+      bindCollection<PurchaseReceipt>(
+        'purchaseReceipts',
+        query(collection(db, 'purchaseReceipts'), where('organizationId', '==', orgId), limit(300)),
+        setPurchaseReceipts,
+        sortNewestFirst,
       );
     }
 
     if (canReadBills) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'supplierBills'), where('organizationId', '==', orgId), limit(300)),
-          (snap) =>
-            setSupplierBills(sortNewestFirst(snap.docs.map((d) => d.data() as SupplierBill))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'supplierBills'),
-        ),
+      bindCollection<SupplierBill>(
+        'supplierBills',
+        query(collection(db, 'supplierBills'), where('organizationId', '==', orgId), limit(300)),
+        setSupplierBills,
+        sortNewestFirst,
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'supplierPayments'), where('organizationId', '==', orgId), limit(300)),
-          (snap) =>
-            setSupplierPayments(
-              sortNewestFirst(snap.docs.map((d) => d.data() as SupplierPayment)),
-            ),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'supplierPayments'),
-        ),
+      bindCollection<SupplierPayment>(
+        'supplierPayments',
+        query(collection(db, 'supplierPayments'), where('organizationId', '==', orgId), limit(300)),
+        setSupplierPayments,
+        sortNewestFirst,
       );
     }
 
     if (canReadAuditLogs) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'auditLogs'), where('organizationId', '==', orgId), limit(300)),
-          (snap) => setAuditLogs(sortNewestFirst(snap.docs.map((d) => d.data() as AuditLog))),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs'),
-        ),
+      bindCollection<AuditLog>(
+        'auditLogs',
+        query(collection(db, 'auditLogs'), where('organizationId', '==', orgId), limit(300)),
+        setAuditLogs,
+        sortNewestFirst,
       );
     }
 
@@ -784,7 +1020,9 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <MentoryRouter />
+            <OfflineSyncProvider>
+              <MentoryRouter />
+            </OfflineSyncProvider>
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

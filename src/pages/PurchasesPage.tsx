@@ -18,12 +18,12 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { exportRowsToCsv, formatCurrency, formatDate, toDate } from '../lib/formatters';
 import {
-  createOrUpdatePurchaseOrder,
-  createSupplierBill,
-  receivePurchaseOrder,
-  recordSupplierPayment,
-  updatePurchaseOrderStatus,
-} from '../lib/inventoryService';
+  createOrUpdatePurchaseOrderOfflineAware,
+  createSupplierBillOfflineAware,
+  receivePurchaseOrderOfflineAware,
+  recordSupplierPaymentOfflineAware,
+  updatePurchaseOrderStatusOfflineAware,
+} from '../lib/offlineOperations';
 import { generateBusinessDocumentPdf } from '../lib/pdfDocuments';
 import type {
   NavModuleId,
@@ -327,7 +327,7 @@ export function PurchasesPage({
     const sup = suppliers.find((s) => s.id === poSupplierId);
     setPoSaving(true);
     try {
-      await createOrUpdatePurchaseOrder({
+      const res = await createOrUpdatePurchaseOrderOfflineAware({
         organizationId: organization.id,
         settings,
         existingOrder: editingPo
@@ -353,9 +353,11 @@ export function PurchasesPage({
         actorName: userProfile.displayName,
       });
       notify(
-        targetStatus === 'sent'
-          ? 'Purchase Order saved and marked Ordered (Sent). Stock will update once goods are received.'
-          : 'Purchase Order draft saved.',
+        res.queued
+          ? 'Purchase Order saved offline (queued for sync).'
+          : targetStatus === 'sent'
+            ? 'Purchase Order saved and marked Ordered (Sent). Stock will update once goods are received.'
+            : 'Purchase Order draft saved.',
         'success',
       );
       setPoModalOpen(false);
@@ -370,7 +372,7 @@ export function PurchasesPage({
     if (!cancelPoTarget || !organization || !userProfile) return;
     setCancellingPo(true);
     try {
-      await updatePurchaseOrderStatus({
+      const res = await updatePurchaseOrderStatusOfflineAware({
         organizationId: organization.id,
         purchaseOrderId: cancelPoTarget.id,
         orderNumber: cancelPoTarget.orderNumber,
@@ -378,7 +380,12 @@ export function PurchasesPage({
         actorUid: userProfile.uid,
         actorName: userProfile.displayName,
       });
-      notify(`${cancelPoTarget.orderNumber} cancelled.`, 'info');
+      notify(
+        res.queued
+          ? `${cancelPoTarget.orderNumber} cancelled offline (queued).`
+          : `${cancelPoTarget.orderNumber} cancelled.`,
+        'info',
+      );
       setCancelPoTarget(null);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to cancel purchase order.', 'error');
@@ -468,7 +475,7 @@ export function PurchasesPage({
 
     setReceivingSaving(true);
     try {
-      const result = await receivePurchaseOrder({
+      const result = await receivePurchaseOrderOfflineAware({
         organizationId: organization.id,
         settings,
         purchaseOrderId: receivingPo.id,
@@ -482,7 +489,9 @@ export function PurchasesPage({
         actorName: userProfile.displayName,
       });
       notify(
-        `Posted ${result.receiptNumber}. Stock updated in warehouse (${formatCurrency(result.totalReceivedValue, currency)}).`,
+        result.queued
+          ? `Posted ${result.receiptNumber} offline. Local stock updated (${formatCurrency(result.totalReceivedValue, currency)}) & queued for sync.`
+          : `Posted ${result.receiptNumber}. Stock updated in warehouse (${formatCurrency(result.totalReceivedValue, currency)}).`,
         'success',
       );
       setReceiveModalOpen(false);
@@ -509,7 +518,7 @@ export function PurchasesPage({
     if (!organization || !userProfile || !canManageBills) return;
     setBillSaving(true);
     try {
-      await createSupplierBill({
+      const res = await createSupplierBillOfflineAware({
         organizationId: organization.id,
         supplierId: billSupplierId,
         purchaseOrderId: billPoId || undefined,
@@ -519,7 +528,12 @@ export function PurchasesPage({
         actorUid: userProfile.uid,
         actorName: userProfile.displayName,
       });
-      notify('Supplier bill recorded.', 'success');
+      notify(
+        res.queued
+          ? 'Supplier bill saved offline (queued for sync).'
+          : 'Supplier bill recorded.',
+        'success',
+      );
       setBillModalOpen(false);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create bill.', 'error');
@@ -542,7 +556,7 @@ export function PurchasesPage({
     if (!organization || !userProfile || !payingBill || !canManageBills) return;
     setPaySaving(true);
     try {
-      await recordSupplierPayment({
+      const res = await recordSupplierPaymentOfflineAware({
         organizationId: organization.id,
         billId: payingBill.id,
         amount: Number(payAmount),
@@ -551,7 +565,12 @@ export function PurchasesPage({
         actorUid: userProfile.uid,
         actorName: userProfile.displayName,
       });
-      notify('Supplier payment recorded.', 'success');
+      notify(
+        res.queued
+          ? 'Supplier payment saved offline (queued for sync).'
+          : 'Supplier payment recorded.',
+        'success',
+      );
       setPaymentModalOpen(false);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to record payment.', 'error');
@@ -1107,14 +1126,28 @@ export function PurchasesPage({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void updatePurchaseOrderStatus({
+                                    void updatePurchaseOrderStatusOfflineAware({
                                       organizationId: organization!.id,
                                       purchaseOrderId: po.id,
                                       orderNumber: po.orderNumber,
                                       status: 'sent',
                                       actorUid: userProfile!.uid,
                                       actorName: userProfile!.displayName,
-                                    }).then(() => notify(`${po.orderNumber} marked Ordered (Sent).`, 'success'))
+                                    })
+                                      .then((res) =>
+                                        notify(
+                                          res.queued
+                                            ? `${po.orderNumber} marked Ordered (Sent) offline.`
+                                            : `${po.orderNumber} marked Ordered (Sent).`,
+                                          'success',
+                                        ),
+                                      )
+                                      .catch((err) =>
+                                        notify(
+                                          err instanceof Error ? err.message : 'Failed to update purchase order.',
+                                          'error',
+                                        ),
+                                      )
                                   }
                                   className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline font-medium"
                                 >

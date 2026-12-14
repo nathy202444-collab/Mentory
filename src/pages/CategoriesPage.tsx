@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { Edit2, FolderPlus, RotateCcw, Tags } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { PRELOADED_AUTOMOTIVE_CATEGORIES } from '../lib/automotiveSeeds';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { makeEntityId, writeAuditLog } from '../lib/inventoryService';
+import { makeEntityId } from '../lib/inventoryService';
+import {
+  patchEntityImageOfflineAware,
+  saveCategoryOfflineAware,
+} from '../lib/offlineOperations';
 import { VALID_CATEGORY_CODE_REGEX, type Category, type Product } from '../types/mentory';
 import { ImageUploader } from '../components/ui/ImageUploader';
 import { Modal } from '../components/ui/Modal';
@@ -129,8 +131,12 @@ export function CategoriesPage({
 
     setSaving(true);
     try {
-      if (editingCategory) {
-        await updateDoc(doc(db, 'categories', editingCategory.id), {
+      const targetId = editingCategory ? editingCategory.id : draftId;
+      const res = await saveCategoryOfflineAware({
+        organizationId: organization.id,
+        categoryId: targetId,
+        isEdit: Boolean(editingCategory),
+        data: {
           name: cleanName,
           code: cleanCode,
           description: description.trim(),
@@ -138,48 +144,19 @@ export function CategoriesPage({
           imageStoragePath,
           imageAssetId,
           isActive,
-          updatedAt: serverTimestamp(),
-        });
-        await writeAuditLog({
-          organizationId: organization.id,
-          action: 'CATEGORY_UPDATED',
-          entityType: 'category',
-          entityId: editingCategory.id,
-          summary: `Updated category "${cleanName}" (${cleanCode}).`,
-          actorUid: userProfile.uid,
-          actorName: userProfile.displayName,
-        });
-        notify('Category updated.', 'success');
-      } else {
-        await setDoc(doc(db, 'categories', draftId), {
-          id: draftId,
-          organizationId: organization.id,
-          name: cleanName,
-          code: cleanCode,
-          description: description.trim(),
-          subcategories,
-          imageStoragePath,
-          imageAssetId,
-          productCount: 0,
-          isActive,
-          createdBy: userProfile.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        await writeAuditLog({
-          organizationId: organization.id,
-          action: 'CATEGORY_CREATED',
-          entityType: 'category',
-          entityId: draftId,
-          summary: `Created category "${cleanName}" (${cleanCode}).`,
-          actorUid: userProfile.uid,
-          actorName: userProfile.displayName,
-        });
-        notify('Category created.', 'success');
-      }
+        },
+        actorUid: userProfile.uid,
+        actorName: userProfile.displayName,
+      });
+      notify(
+        res.queued
+          ? `Category ${editingCategory ? 'updated' : 'created'} locally. Will sync when online.`
+          : `Category ${editingCategory ? 'updated' : 'created'}.`,
+        res.queued ? 'info' : 'success',
+      );
       setModalOpen(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `categories/${draftId}`);
+      notify(err instanceof Error ? err.message : 'Failed to save category', 'error');
     } finally {
       setSaving(false);
     }
@@ -194,25 +171,33 @@ export function CategoriesPage({
       return;
     }
     try {
-      await Promise.all(
-        missing.map((seed) => {
-          const catId = makeEntityId('cat');
-          return setDoc(doc(db, 'categories', catId), {
-            id: catId,
+      const results = await Promise.all(
+        missing.map((seed) =>
+          saveCategoryOfflineAware({
             organizationId: organization.id,
-            name: seed.name,
-            code: seed.code,
-            description: seed.description,
-            subcategories: seed.subcategories,
-            productCount: 0,
-            isActive: true,
-            createdBy: userProfile.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }),
+            categoryId: makeEntityId('cat'),
+            isEdit: false,
+            data: {
+              name: seed.name,
+              code: seed.code,
+              description: seed.description,
+              subcategories: seed.subcategories,
+              imageStoragePath: '',
+              imageAssetId: '',
+              isActive: true,
+            },
+            actorUid: userProfile.uid,
+            actorName: userProfile.displayName,
+          }),
+        ),
       );
-      notify(`Restored ${missing.length} default automotive categories.`, 'success');
+      const anyQueued = results.some((r) => r.queued);
+      notify(
+        anyQueued
+          ? `Restored ${missing.length} default categories locally. Will sync when online.`
+          : `Restored ${missing.length} default automotive categories.`,
+        anyQueued ? 'info' : 'success',
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to restore defaults', 'error');
     }
@@ -439,22 +424,30 @@ export function CategoriesPage({
               onUploaded={async ({ storagePath, assetId }) => {
                 setImageStoragePath(storagePath);
                 setImageAssetId(assetId);
-                if (editingCategory) {
-                  await updateDoc(doc(db, 'categories', editingCategory.id), {
-                    imageStoragePath: storagePath,
-                    imageAssetId: assetId,
-                    updatedAt: serverTimestamp(),
+                if (editingCategory && organization && userProfile) {
+                  await patchEntityImageOfflineAware({
+                    organizationId: organization.id,
+                    collectionName: 'categories',
+                    entityId: editingCategory.id,
+                    storagePath,
+                    assetId,
+                    actorUid: userProfile.uid,
+                    actorName: userProfile.displayName,
                   });
                 }
               }}
               onDeleted={async () => {
                 setImageStoragePath('');
                 setImageAssetId('');
-                if (editingCategory) {
-                  await updateDoc(doc(db, 'categories', editingCategory.id), {
-                    imageStoragePath: '',
-                    imageAssetId: '',
-                    updatedAt: serverTimestamp(),
+                if (editingCategory && organization && userProfile) {
+                  await patchEntityImageOfflineAware({
+                    organizationId: organization.id,
+                    collectionName: 'categories',
+                    entityId: editingCategory.id,
+                    storagePath: '',
+                    assetId: '',
+                    actorUid: userProfile.uid,
+                    actorName: userProfile.displayName,
                   });
                 }
               }}
