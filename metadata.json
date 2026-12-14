@@ -1,0 +1,6 @@
+{
+  "name": "MENTORY",
+  "description": "Automotive spare-parts inventory, purchasing, sales, and business management platform.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

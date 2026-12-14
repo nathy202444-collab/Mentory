@@ -1,0 +1,743 @@
+{
+  "entities": {
+    "Organization": {
+      "title": "Organization",
+      "description": "Automotive spare-parts business tenant record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "legalName": { "type": "string", "maxLength": 200 },
+        "taxId": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 100 },
+        "country": { "type": "string", "maxLength": 100 },
+        "logoStoragePath": { "type": "string", "maxLength": 400 },
+        "logoAssetId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "suspendedReason": { "type": "string", "maxLength": 500 },
+        "suspendedBy": { "type": "string", "maxLength": 128 },
+        "suspendedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and organization role membership.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationIds": { "type": "array" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["owner", "manager", "inventory_staff", "sales_staff", "user"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "pending_deletion"] },
+        "isPlatformAdmin": { "type": "boolean" },
+        "authProviders": { "type": "array" },
+        "emailVerified": { "type": "boolean" },
+        "oauthPhotoURL": { "type": "string", "maxLength": 600 },
+        "avatarStoragePath": { "type": "string", "maxLength": 400 },
+        "avatarAssetId": { "type": "string", "maxLength": 128 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "suspensionReason": { "type": "string", "maxLength": 500 },
+        "suspendedBy": { "type": "string", "maxLength": 128 },
+        "suspendedAt": { "type": "string", "format": "date-time" },
+        "deletionRequestedAt": { "type": "string", "format": "date-time" },
+        "deletionReason": { "type": "string", "maxLength": 500 },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "organizationId", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformAdmin": {
+      "title": "PlatformAdmin",
+      "description": "Platform Super Administrator authorization record stored separately from organization memberships.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "grantedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "status", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform settings for authentication, registration, security, and maintenance mode.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["global"] },
+        "platformName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "allowRegistration": { "type": "boolean" },
+        "requireEmailVerification": { "type": "boolean" },
+        "allowGoogleAuth": { "type": "boolean" },
+        "allowAppleAuth": { "type": "boolean" },
+        "allowSelfServeOrgCreation": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 500 },
+        "defaultCurrency": { "type": "string", "maxLength": 10 },
+        "defaultTimezone": { "type": "string", "maxLength": 80 },
+        "sessionTimeoutMinutes": { "type": "number" },
+        "requireStrongPasswords": { "type": "boolean" },
+        "allowedRoles": { "type": "array" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "platformName", "allowRegistration", "requireEmailVerification", "allowSelfServeOrgCreation", "maintenanceMode", "updatedBy", "updatedAt"]
+    },
+    "PlatformAuditLog": {
+      "title": "PlatformAuditLog",
+      "description": "Immutable platform-wide administrative and authentication audit event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "maxLength": 60 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "previousState": { "type": "string", "maxLength": 400 },
+        "newState": { "type": "string", "maxLength": 400 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "eventType", "targetType", "targetId", "summary", "actorUid", "actorRole", "createdAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Role-bound staff invitation created by an organization owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["manager", "inventory_staff", "sales_staff"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "email", "role", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "OrganizationSettings": {
+      "title": "OrganizationSettings",
+      "description": "Business configuration including currency, tax, SKU format, barcode, and document numbering.",
+      "type": "object",
+      "properties": {
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "timezone": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "dateFormat": { "type": "string", "enum": ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] },
+        "taxEnabled": { "type": "boolean" },
+        "taxLabel": { "type": "string", "maxLength": 40 },
+        "defaultTaxRate": { "type": "number" },
+        "skuPrefix": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "skuSeparator": { "type": "string", "maxLength": 4 },
+        "skuPadding": { "type": "number" },
+        "allowNegativeStock": { "type": "boolean" },
+        "barcodeFormat": { "type": "string", "enum": ["CODE128", "CODE39", "EAN13_INTERNAL"] },
+        "defaultWarehouseId": { "type": "string", "maxLength": 128 },
+        "paymentMethods": { "type": "array" },
+        "documentPrefixes": { "type": "object" },
+        "notifyLowStock": { "type": "boolean" },
+        "notifyPurchaseReceipts": { "type": "boolean" },
+        "notifyUnpaidInvoices": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["organizationId", "currency", "timezone", "dateFormat", "taxEnabled", "defaultTaxRate", "skuPrefix", "allowNegativeStock", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Automotive spare-parts product category and subcategory structure.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 16, "pattern": "^[A-Z0-9_\\-]+$" },
+        "description": { "type": "string", "maxLength": 500 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "subcategories": { "type": "array" },
+        "imageStoragePath": { "type": "string", "maxLength": 400 },
+        "imageAssetId": { "type": "string", "maxLength": 128 },
+        "productCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "code", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Automotive spare part with SKU, product code, barcode, compatibility, pricing, and stock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "brand": { "type": "string", "maxLength": 120 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "categoryName": { "type": "string", "maxLength": 120 },
+        "subcategory": { "type": "string", "maxLength": 120 },
+        "mpn": { "type": "string", "maxLength": 100 },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "barcode": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "specifications": { "type": "array" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "compatibilities": { "type": "array" },
+        "purchaseCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "wholesalePrice": { "type": "number" },
+        "customerPricing": { "type": "array" },
+        "costHistory": { "type": "array" },
+        "stockQty": { "type": "number" },
+        "reservedQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "preferredSupplierId": { "type": "string", "maxLength": 128 },
+        "preferredSupplierName": { "type": "string", "maxLength": 160 },
+        "defaultWarehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseStocks": { "type": "object" },
+        "binLocation": { "type": "string", "maxLength": 80 },
+        "imageStoragePath": { "type": "string", "maxLength": 400 },
+        "imageAssetId": { "type": "string", "maxLength": 128 },
+        "lastMovementId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "categoryId", "sku", "productCode", "unit", "purchaseCost", "sellingPrice", "stockQty", "reservedQty", "reorderLevel", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Automotive spare-parts supplier directory record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 100 },
+        "country": { "type": "string", "maxLength": 100 },
+        "taxId": { "type": "string", "maxLength": 80 },
+        "paymentTerms": { "type": "string", "maxLength": 120 },
+        "deliveryLeadDays": { "type": "number" },
+        "qualityObservations": { "type": "string", "maxLength": 1000 },
+        "reliabilityRating": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "logoStoragePath": { "type": "string", "maxLength": 400 },
+        "logoAssetId": { "type": "string", "maxLength": 128 },
+        "totalPurchaseValue": { "type": "number" },
+        "outstandingBalance": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SupplierProduct": {
+      "title": "SupplierProduct",
+      "description": "Mapping between suppliers and supplied products with negotiated purchase price and lead time.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierSku": { "type": "string", "maxLength": 80 },
+        "lastCost": { "type": "number" },
+        "leadTimeDays": { "type": "number" },
+        "isPreferred": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "supplierId", "productId", "lastCost", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Registered or walk-in customer profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "customerType": { "type": "string", "enum": ["registered", "walk_in", "workshop", "fleet"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 300 },
+        "taxId": { "type": "string", "maxLength": 80 },
+        "totalPurchases": { "type": "number" },
+        "outstandingBalance": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "customerType", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Stock storage warehouse or branch location.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "description": { "type": "string", "maxLength": 400 },
+        "address": { "type": "string", "maxLength": 300 },
+        "isDefault": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "name", "code", "isDefault", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "InventoryMovement": {
+      "title": "InventoryMovement",
+      "description": "Immutable stock movement audit ledger entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 200 },
+        "sku": { "type": "string", "maxLength": 80 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "targetWarehouseId": { "type": "string", "maxLength": 128 },
+        "movementType": { "type": "string", "enum": ["opening_balance", "purchase_received", "sale", "customer_return", "supplier_return", "stock_increase", "stock_decrease", "warehouse_transfer"] },
+        "quantityDelta": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "referenceType": { "type": "string", "maxLength": 60 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "referenceNumber": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "productId", "warehouseId", "movementType", "quantityDelta", "balanceAfter", "actorUid", "createdAt"]
+    },
+    "StockCount": {
+      "title": "StockCount",
+      "description": "Physical inventory count session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "referenceNumber": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["draft", "completed"] },
+        "items": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "warehouseId", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Supplier purchase order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 80 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "sent", "partially_received", "received", "cancelled"] },
+        "orderDate": { "type": "string", "maxLength": 40 },
+        "expectedDeliveryDate": { "type": "string", "maxLength": 40 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentTerms": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "orderNumber", "supplierId", "status", "totalAmount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PurchaseReceipt": {
+      "title": "PurchaseReceipt",
+      "description": "Goods received note recorded against a purchase order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNumber": { "type": "string", "maxLength": 80 },
+        "purchaseOrderId": { "type": "string", "maxLength": 128 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "receivedBy": { "type": "string", "maxLength": 128 },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "receiptNumber", "purchaseOrderId", "supplierId", "warehouseId", "receivedBy", "createdAt"]
+    },
+    "SupplierBill": {
+      "title": "SupplierBill",
+      "description": "Supplier payable invoice/bill.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billNumber": { "type": "string", "maxLength": 80 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "purchaseOrderId": { "type": "string", "maxLength": 128 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["unpaid", "partially_paid", "paid"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "billNumber", "supplierId", "totalAmount", "paidAmount", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Payment made to a supplier against a bill.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentNumber": { "type": "string", "maxLength": 80 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "billId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "maxLength": 60 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "paidBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "paymentNumber", "supplierId", "amount", "method", "paidBy", "createdAt"]
+    },
+    "Quotation": {
+      "title": "Quotation",
+      "description": "Customer price quotation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quoteNumber": { "type": "string", "maxLength": 80 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "sent", "converted", "expired"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "quoteNumber", "customerName", "status", "totalAmount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SalesOrder": {
+      "title": "SalesOrder",
+      "description": "Confirmed customer sales order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 80 },
+        "quotationId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "confirmed", "invoiced", "cancelled"] },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "orderNumber", "customerName", "status", "totalAmount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Sales invoice recording sold items, cost basis, taxes, and payment status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "maxLength": 80 },
+        "salesOrderId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "totalCostBasis": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "partially_paid", "paid", "refunded"] },
+        "salespersonUid": { "type": "string", "maxLength": 128 },
+        "salespersonName": { "type": "string", "maxLength": 120 },
+        "stockDeducted": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "invoiceNumber", "customerName", "totalAmount", "paidAmount", "paymentStatus", "salespersonUid", "stockDeducted", "createdAt", "updatedAt"]
+    },
+    "CustomerPayment": {
+      "title": "CustomerPayment",
+      "description": "Customer payment receipt record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNumber": { "type": "string", "maxLength": 80 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "maxLength": 60 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "receiptNumber", "invoiceId", "amount", "method", "recordedBy", "createdAt"]
+    },
+    "SalesReturn": {
+      "title": "SalesReturn",
+      "description": "Customer sales return with resale inspection condition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "returnNumber": { "type": "string", "maxLength": 80 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "items": { "type": "array" },
+        "totalRefund": { "type": "number" },
+        "processedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "returnNumber", "invoiceId", "totalRefund", "processedBy", "createdAt"]
+    },
+    "DocumentSequence": {
+      "title": "DocumentSequence",
+      "description": "Atomic sequential counter for SKUs, product codes, orders, invoices, and receipts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sequenceKey": { "type": "string", "maxLength": 80 },
+        "nextNumber": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "sequenceKey", "nextNumber", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Low-stock and operational alerts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["low_stock", "out_of_stock", "purchase_received", "system"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 500 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "type", "title", "message", "isRead", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational and permission audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "maxLength": 100 },
+        "entityType": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "action", "entityType", "entityId", "summary", "actorUid", "createdAt"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Metadata reference for private images stored in Supabase Storage mentory-assets bucket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": { "type": "string", "enum": ["products", "categories", "suppliers", "business", "users"] },
+        "entityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bucketName": { "type": "string", "enum": ["mentory-assets"] },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "originalFilename": { "type": "string", "maxLength": 200 },
+        "contentType": { "type": "string", "enum": ["image/jpeg", "image/png", "image/webp"] },
+        "fileSize": { "type": "number" },
+        "uploadedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "entityType", "entityId", "bucketName", "storagePath", "originalFilename", "contentType", "fileSize", "uploadedBy", "uploadedAt"]
+    }
+  },
+  "firestore": {
+    "/organizations/{organizationId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Automotive business organizations"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles and RBAC roles"
+    },
+    "/invitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Team role invitations"
+    },
+    "/organizationSettings/{organizationId}": {
+      "schema": { "$ref": "#/entities/OrganizationSettings" },
+      "description": "Per-organization business and operational settings"
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Product categories and automotive hierarchies"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Automotive spare-parts catalogue"
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Supplier records"
+    },
+    "/supplierProducts/{supplierProductId}": {
+      "schema": { "$ref": "#/entities/SupplierProduct" },
+      "description": "Supplier-product cost and lead-time relationships"
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer profiles"
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Warehouses and stock locations"
+    },
+    "/inventoryMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/InventoryMovement" },
+      "description": "Immutable inventory movement ledger"
+    },
+    "/stockCounts/{stockCountId}": {
+      "schema": { "$ref": "#/entities/StockCount" },
+      "description": "Physical stock count audits"
+    },
+    "/purchaseOrders/{purchaseOrderId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Supplier purchase orders"
+    },
+    "/purchaseReceipts/{purchaseReceiptId}": {
+      "schema": { "$ref": "#/entities/PurchaseReceipt" },
+      "description": "Goods received notes"
+    },
+    "/supplierBills/{supplierBillId}": {
+      "schema": { "$ref": "#/entities/SupplierBill" },
+      "description": "Supplier payable bills"
+    },
+    "/supplierPayments/{supplierPaymentId}": {
+      "schema": { "$ref": "#/entities/SupplierPayment" },
+      "description": "Payments to suppliers"
+    },
+    "/quotations/{quotationId}": {
+      "schema": { "$ref": "#/entities/Quotation" },
+      "description": "Customer quotations"
+    },
+    "/salesOrders/{salesOrderId}": {
+      "schema": { "$ref": "#/entities/SalesOrder" },
+      "description": "Customer sales orders"
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Customer sales invoices"
+    },
+    "/customerPayments/{customerPaymentId}": {
+      "schema": { "$ref": "#/entities/CustomerPayment" },
+      "description": "Customer payment receipts"
+    },
+    "/salesReturns/{salesReturnId}": {
+      "schema": { "$ref": "#/entities/SalesReturn" },
+      "description": "Customer sales returns"
+    },
+    "/documentSequences/{sequenceId}": {
+      "schema": { "$ref": "#/entities/DocumentSequence" },
+      "description": "Atomic sequential document number counters"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Low-stock and operational alerts"
+    },
+    "/auditLogs/{auditLogId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit logs"
+    },
+    "/mediaAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Metadata for private images stored in Supabase Storage"
+    },
+    "/platformAdmins/{adminUid}": {
+      "schema": { "$ref": "#/entities/PlatformAdmin" },
+      "description": "Protected platform super administrator authorization records"
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform configuration and authentication settings"
+    },
+    "/platformAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/PlatformAuditLog" },
+      "description": "Immutable platform-level audit trail"
+    }
+  }
+}

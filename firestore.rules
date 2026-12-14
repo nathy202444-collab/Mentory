@@ -1,0 +1,940 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core RBAC Helpers
+    // -------------------------------------------------------------------------
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email == 'nathy202444@gmail.com';
+    }
+
+    function isPromotedWorkspaceAdmin() {
+      return isVerified()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && 'isPlatformAdmin' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isPlatformAdmin == true;
+    }
+
+    function isPlatformAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/platformAdmins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/platformAdmins/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128;
+    }
+
+    function hasOrgAccess(orgId) {
+      return isVerified()
+        && orgId is string && orgId.size() >= 1 && orgId != 'unassigned'
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.organizationId == orgId
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function hasRole(orgId, roles) {
+      return hasOrgAccess(orgId)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in roles;
+    }
+
+    function userDocOrgId() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.organizationId;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+
+    match /test/connection {
+      allow get: if request.auth != null;
+    }
+
+    match /platformAdmins/{adminUid} {
+      function validAdmin(d) {
+        return d.keys().hasAll(['uid', 'email', 'status', 'grantedBy', 'createdAt', 'updatedAt'])
+          && d.keys().hasOnly(['uid', 'email', 'displayName', 'status', 'grantedBy', 'notes', 'createdAt', 'updatedAt'])
+          && d.status in ['active', 'revoked']
+          && d.email is string && d.email.size() >= 1 && d.email.size() <= 160;
+      }
+
+      allow get: if isVerified() && (request.auth.uid == adminUid || isPlatformAdmin());
+      allow list: if isPlatformAdmin();
+      allow create: if isVerified()
+        && isValidId(adminUid)
+        && validAdmin(request.resource.data)
+        && request.resource.data.uid == adminUid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          (request.auth.token.email == 'nathy202444@gmail.com' && adminUid == request.auth.uid && request.resource.data.status == 'active')
+          || (isPlatformAdmin() && request.resource.data.grantedBy == request.auth.uid)
+        );
+      allow update: if isPlatformAdmin()
+        && validAdmin(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && !(adminUid == request.auth.uid && request.resource.data.status == 'revoked');
+      allow delete: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if request.auth != null && settingId == 'global';
+      allow list: if false;
+      allow create, update: if isPlatformAdmin()
+        && settingId == 'global'
+        && request.resource.data.keys().hasAll([
+          'id', 'platformName', 'allowRegistration', 'requireEmailVerification',
+          'allowSelfServeOrgCreation', 'maintenanceMode', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'platformName', 'allowRegistration', 'requireEmailVerification',
+          'allowGoogleAuth', 'allowAppleAuth', 'allowSelfServeOrgCreation',
+          'maintenanceMode', 'maintenanceMessage', 'defaultCurrency',
+          'defaultTimezone', 'sessionTimeoutMinutes', 'requireStrongPasswords',
+          'allowedRoles', 'updatedBy', 'updatedAt'
+        ])
+        && request.resource.data.id == 'global'
+        && request.resource.data.platformName is string && request.resource.data.platformName.size() >= 1
+        && request.resource.data.allowRegistration is bool
+        && request.resource.data.requireEmailVerification is bool
+        && request.resource.data.allowSelfServeOrgCreation is bool
+        && request.resource.data.maintenanceMode is bool
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow get, list: if isPlatformAdmin();
+      allow create: if request.auth != null
+        && isValidId(logId)
+        && request.resource.data.keys().hasAll([
+          'id', 'action', 'eventType', 'targetType', 'targetId',
+          'summary', 'actorUid', 'actorRole', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'action', 'eventType', 'targetType', 'targetId',
+          'organizationId', 'summary', 'actorUid', 'actorRole',
+          'actorEmail', 'actorName', 'previousState', 'newState', 'reason', 'createdAt'
+        ])
+        && request.resource.data.id == logId
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && (
+          isPlatformAdmin()
+          || request.resource.data.action in [
+            'USER_REGISTERED', 'USER_SIGNED_IN', 'EMAIL_VERIFIED',
+            'PROFILE_UPDATED', 'ACCOUNT_DELETION_REQUESTED', 'ORG_SELF_CREATED'
+          ]
+        );
+      allow update, delete: if false;
+    }
+
+    match /organizations/{organizationId} {
+      function validOrg(d) {
+        return d.keys().hasAll(['id', 'name', 'ownerUid', 'createdAt', 'updatedAt'])
+          && d.keys().hasOnly([
+            'id', 'name', 'legalName', 'taxId', 'email', 'phone',
+            'address', 'city', 'country', 'logoStoragePath', 'logoAssetId',
+            'ownerUid', 'status', 'suspendedReason', 'suspendedBy', 'suspendedAt',
+            'createdAt', 'updatedAt'
+          ])
+          && d.name is string && d.name.size() >= 1 && d.name.size() <= 160
+          && (!('status' in d) || d.status in ['active', 'suspended']);
+      }
+
+      allow get: if isPlatformAdmin() || (isVerified() && (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.organizationId == organizationId
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+      ));
+      allow list: if isPlatformAdmin();
+      allow create: if isVerified()
+        && isValidId(organizationId)
+        && validOrg(request.resource.data)
+        && request.resource.data.id == organizationId
+        && request.resource.data.ownerUid == request.auth.uid
+        && (!('status' in request.resource.data) || request.resource.data.status == 'active')
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          request.auth.token.email == 'nathy202444@gmail.com'
+          || isPlatformAdmin()
+          || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.organizationId == 'unassigned'
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'user'
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active')
+        );
+      allow update: if validOrg(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          (hasRole(organizationId, ['owner'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'legalName', 'taxId', 'email', 'phone',
+              'address', 'city', 'country', 'logoStoragePath', 'logoAssetId', 'updatedAt'
+            ]))
+          || (isPlatformAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'suspendedReason', 'suspendedBy', 'suspendedAt', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      function validUser(d) {
+        return d.keys().hasAll(['uid', 'organizationId', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+          && d.keys().hasOnly([
+            'uid', 'organizationId', 'organizationIds', 'email', 'displayName', 'fullName', 'phone',
+            'role', 'status', 'accountStatus', 'isPlatformAdmin', 'authProviders', 'emailVerified', 'oauthPhotoURL',
+            'avatarStoragePath', 'avatarAssetId', 'inviteId',
+            'suspensionReason', 'suspendedBy', 'suspendedAt',
+            'deletionRequestedAt', 'deletionReason', 'lastLoginAt',
+            'createdAt', 'updatedAt'
+          ])
+          && isValidId(d.organizationId)
+          && d.email is string && d.email.size() >= 1 && d.email.size() <= 160
+          && d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 120
+          && d.role in ['owner', 'manager', 'inventory_staff', 'sales_staff', 'user']
+          && d.status in ['active', 'suspended']
+          && (!('isPlatformAdmin' in d) || d.isPlatformAdmin is bool);
+      }
+
+      allow get: if request.auth != null && (
+        request.auth.uid == userId
+        || isPlatformAdmin()
+        || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager']))
+      );
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager']) || isPromotedWorkspaceAdmin();
+      allow create: if request.auth != null
+        && isValidId(userId)
+        && validUser(request.resource.data)
+        && request.resource.data.uid == request.auth.uid
+        && (!('isPlatformAdmin' in request.resource.data) || request.resource.data.isPlatformAdmin == false)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            request.resource.data.role == 'user'
+            && request.resource.data.organizationId == 'unassigned'
+            && request.resource.data.status == 'active'
+            && (!('emailVerified' in request.resource.data) || request.resource.data.emailVerified == request.auth.token.email_verified)
+            && (!('email' in request.auth.token) || request.auth.token.email == null || request.resource.data.email == request.auth.token.email)
+          )
+          || (isVerified() && request.auth.token.email == 'nathy202444@gmail.com' && request.resource.data.role == 'owner' && request.resource.data.status == 'active')
+          || (
+            isVerified()
+            && 'inviteId' in request.resource.data
+            && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId))
+            && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.email == request.auth.token.email
+            && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.organizationId == request.resource.data.organizationId
+            && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.role == request.resource.data.role
+            && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.status == 'pending'
+            && request.resource.data.status == 'active'
+          )
+        );
+      allow update: if request.auth != null
+        && validUser(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          (request.auth.uid == userId
+            && request.resource.data.organizationId == resource.data.organizationId
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.status == resource.data.status
+            && (!('emailVerified' in request.resource.data) || request.resource.data.emailVerified == request.auth.token.email_verified)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName', 'fullName', 'phone', 'avatarStoragePath', 'avatarAssetId',
+              'oauthPhotoURL', 'authProviders', 'emailVerified', 'lastLoginAt',
+              'accountStatus', 'deletionRequestedAt', 'deletionReason', 'updatedAt'
+            ])
+          )
+          || (
+            isVerified()
+            && request.auth.uid == userId
+            && resource.data.role == 'user'
+            && resource.data.organizationId == 'unassigned'
+            && request.resource.data.status == 'active'
+            && (
+              (
+                request.resource.data.role == 'owner'
+                && request.resource.data.organizationId != 'unassigned'
+                && existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId))
+                && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid
+              )
+              || (
+                'inviteId' in request.resource.data
+                && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId))
+                && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.email == request.auth.token.email
+                && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.organizationId == request.resource.data.organizationId
+                && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.role == request.resource.data.role
+                && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.status == 'pending'
+              )
+            )
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'organizationId', 'organizationIds', 'role', 'inviteId', 'displayName', 'fullName', 'phone', 'emailVerified', 'updatedAt'
+            ])
+          )
+          || (
+            request.auth.uid != userId
+            && hasRole(resource.data.organizationId, ['owner'])
+            && resource.data.role != 'owner'
+            && request.resource.data.organizationId == resource.data.organizationId
+            && request.resource.data.role in ['manager', 'inventory_staff', 'sales_staff']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'role', 'status', 'accountStatus', 'displayName', 'fullName', 'phone', 'updatedAt'
+            ])
+          )
+          || (
+            isPlatformAdmin()
+            && !(request.auth.uid == userId && request.resource.data.status == 'suspended')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'role', 'status', 'accountStatus', 'organizationId', 'organizationIds',
+              'isPlatformAdmin', 'displayName', 'fullName', 'phone', 'suspensionReason',
+              'suspendedBy', 'suspendedAt', 'deletionRequestedAt', 'deletionReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerified() && (
+        (request.auth.uid == userId && resource.data.role != 'owner')
+        || (isPlatformAdmin() && request.auth.uid != userId)
+      );
+    }
+
+    match /invitations/{invitationId} {
+      function validInv(d) {
+        return d.keys().hasAll(['id', 'organizationId', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+          && d.keys().hasOnly([
+            'id', 'organizationId', 'email', 'displayName', 'role',
+            'status', 'invitedBy', 'createdAt', 'updatedAt'
+          ])
+          && d.role in ['manager', 'inventory_staff', 'sales_staff']
+          && d.status in ['pending', 'accepted', 'revoked'];
+      }
+
+      allow get: if isPlatformAdmin() || (isVerified() && resource != null && (
+        resource.data.email == request.auth.token.email
+        || hasRole(resource.data.organizationId, ['owner', 'manager'])
+      ));
+      allow list: if isBootstrappedAdmin() || (isVerified() && (
+        resource.data.email == request.auth.token.email
+        || hasRole(resource.data.organizationId, ['owner', 'manager'])
+      )) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(invitationId)
+        && validInv(request.resource.data)
+        && request.resource.data.id == invitationId
+        && request.resource.data.invitedBy == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (hasRole(request.resource.data.organizationId, ['owner']) || isPlatformAdmin());
+      allow update: if validInv(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.invitedBy == resource.data.invitedBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          ((hasRole(resource.data.organizationId, ['owner']) || isPlatformAdmin())
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'status', 'displayName', 'updatedAt']))
+          || (isVerified() && resource.data.email == request.auth.token.email
+            && resource.data.status == 'pending'
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if hasRole(resource.data.organizationId, ['owner']) || isPlatformAdmin();
+    }
+
+    match /organizationSettings/{organizationId} {
+      function validOrgSettings(d) {
+        return d.keys().hasAll([
+            'organizationId', 'currency', 'timezone', 'dateFormat', 'taxEnabled',
+            'defaultTaxRate', 'skuPrefix', 'allowNegativeStock', 'updatedAt'
+          ])
+          && d.dateFormat in ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']
+          && d.taxEnabled is bool
+          && d.defaultTaxRate is number && d.defaultTaxRate >= 0 && d.defaultTaxRate <= 100
+          && d.allowNegativeStock is bool;
+      }
+
+      allow get: if isPlatformAdmin() || hasOrgAccess(organizationId);
+      allow list: if isPlatformAdmin();
+      allow create: if isVerified()
+        && isValidId(organizationId)
+        && validOrgSettings(request.resource.data)
+        && request.resource.data.organizationId == organizationId
+        && request.resource.data.updatedAt == request.time
+        && (request.auth.token.email == 'nathy202444@gmail.com' || hasRole(organizationId, ['owner']) || (existsAfter(/databases/$(database)/documents/organizations/$(organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.ownerUid == request.auth.uid));
+      allow update: if validOrgSettings(request.resource.data)
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.updatedAt == request.time
+        && hasRole(organizationId, ['owner']);
+      allow delete: if false;
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasOrgAccess(resource.data.organizationId));
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isVerified()
+        && isValidId(categoryId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'code', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == categoryId
+        && isValidId(request.resource.data.organizationId)
+        && request.resource.data.code is string && request.resource.data.code.matches('^[A-Z0-9_\\-]+$')
+        && request.resource.data.isActive is bool
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          request.auth.token.email == 'nathy202444@gmail.com'
+          || hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff'])
+          || (existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid)
+        );
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'code', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow delete: if hasRole(resource.data.organizationId, ['owner', 'manager']);
+    }
+
+    match /products/{productId} {
+      function validProd(d) {
+        return d.keys().hasAll([
+            'id', 'organizationId', 'name', 'categoryId', 'sku', 'productCode',
+            'unit', 'purchaseCost', 'sellingPrice', 'stockQty', 'reservedQty',
+            'reorderLevel', 'status', 'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && d.keys().hasOnly([
+            'id', 'organizationId', 'name', 'brand', 'categoryId', 'categoryName',
+            'subcategory', 'mpn', 'sku', 'productCode', 'barcode', 'description',
+            'specifications', 'unit', 'compatibilities', 'purchaseCost', 'sellingPrice',
+            'wholesalePrice', 'customerPricing', 'costHistory', 'stockQty', 'reservedQty',
+            'reorderLevel', 'preferredSupplierId', 'preferredSupplierName',
+            'defaultWarehouseId', 'warehouseStocks', 'binLocation',
+            'imageStoragePath', 'imageAssetId', 'lastMovementId', 'status',
+            'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          ])
+          && d.purchaseCost is number && d.purchaseCost >= 0
+          && d.sellingPrice is number && d.sellingPrice >= 0
+          && d.stockQty is number
+          && d.reservedQty is number && d.reservedQty >= 0
+          && d.reorderLevel is number && d.reorderLevel >= 0
+          && d.status in ['active', 'archived'];
+      }
+
+      allow get: if isPlatformAdmin() || (resource != null && hasOrgAccess(resource.data.organizationId));
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(productId)
+        && validProd(request.resource.data)
+        && request.resource.data.id == productId
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff'])
+        && (
+          (request.resource.data.stockQty == 0 && request.resource.data.reservedQty == 0)
+          || ('lastMovementId' in request.resource.data
+            && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)))
+        );
+      allow update: if validProd(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          (hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff'])
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['stockQty', 'reservedQty', 'warehouseStocks', 'lastMovementId']))
+          || (hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff', 'sales_staff'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockQty', 'reservedQty', 'warehouseStocks', 'lastMovementId', 'updatedAt', 'updatedBy'])
+            && 'lastMovementId' in request.resource.data
+            && existsAfter(/databases/$(database)/documents/inventoryMovements/$(request.resource.data.lastMovementId)))
+        );
+      allow delete: if hasRole(resource.data.organizationId, ['owner']);
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasOrgAccess(resource.data.organizationId));
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(supplierId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == supplierId
+        && request.resource.data.status in ['active', 'inactive']
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.status in ['active', 'inactive']
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow delete: if hasRole(resource.data.organizationId, ['owner', 'manager']);
+    }
+
+    match /supplierProducts/{supplierProductId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasOrgAccess(resource.data.organizationId));
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(supplierProductId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'supplierId', 'productId', 'lastCost', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == supplierProductId
+        && request.resource.data.lastCost is number && request.resource.data.lastCost >= 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'supplierId', 'productId', 'lastCost', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow delete: if hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+    }
+
+    match /customers/{customerId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(customerId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'customerType', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == customerId
+        && request.resource.data.customerType in ['registered', 'walk_in', 'workshop', 'fleet']
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'customerType', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow delete: if hasRole(resource.data.organizationId, ['owner', 'manager']);
+    }
+
+    match /warehouses/{warehouseId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasOrgAccess(resource.data.organizationId));
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isVerified()
+        && isValidId(warehouseId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'code', 'isDefault', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == warehouseId
+        && isValidId(request.resource.data.organizationId)
+        && request.resource.data.isDefault is bool
+        && request.resource.data.isActive is bool
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          request.auth.token.email == 'nathy202444@gmail.com'
+          || hasRole(request.resource.data.organizationId, ['owner', 'manager'])
+          || (existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid)
+        );
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'name', 'code', 'isDefault', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && hasRole(resource.data.organizationId, ['owner', 'manager']);
+      allow delete: if false;
+    }
+
+    match /inventoryMovements/{movementId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasOrgAccess(resource.data.organizationId));
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(movementId)
+        && request.resource.data.keys().hasAll([
+          'id', 'organizationId', 'productId', 'warehouseId', 'movementType',
+          'quantityDelta', 'balanceAfter', 'actorUid', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'organizationId', 'productId', 'productName', 'sku',
+          'warehouseId', 'targetWarehouseId', 'movementType', 'quantityDelta',
+          'balanceAfter', 'unitCost', 'referenceType', 'referenceId',
+          'referenceNumber', 'reason', 'actorUid', 'actorName', 'createdAt'
+        ])
+        && request.resource.data.id == movementId
+        && request.resource.data.movementType in [
+          'opening_balance', 'purchase_received', 'sale', 'customer_return',
+          'supplier_return', 'stock_increase', 'stock_decrease', 'warehouse_transfer'
+        ]
+        && request.resource.data.quantityDelta is number
+        && request.resource.data.balanceAfter is number
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && (
+          (isVerified() && request.auth.token.email == 'nathy202444@gmail.com' && request.resource.data.movementType == 'opening_balance')
+          || hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff'])
+          || (hasRole(request.resource.data.organizationId, ['sales_staff']) && request.resource.data.movementType in ['sale', 'customer_return'])
+        );
+      allow update, delete: if false;
+    }
+
+    match /stockCounts/{stockCountId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(stockCountId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'warehouseId', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == stockCountId
+        && request.resource.data.status in ['draft', 'completed']
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'warehouseId', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && resource.data.status != 'completed'
+        && request.resource.data.status in ['draft', 'completed']
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow delete: if false;
+    }
+
+    match /purchaseOrders/{purchaseOrderId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(purchaseOrderId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'orderNumber', 'supplierId', 'status', 'totalAmount', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == purchaseOrderId
+        && request.resource.data.status in ['draft', 'sent', 'partially_received', 'received', 'cancelled']
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'orderNumber', 'supplierId', 'status', 'totalAmount', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.status in ['draft', 'sent', 'partially_received', 'received', 'cancelled']
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && (resource.data.status != 'cancelled' || hasRole(resource.data.organizationId, ['owner']))
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow delete: if false;
+    }
+
+    match /purchaseReceipts/{purchaseReceiptId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(purchaseReceiptId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'receiptNumber', 'purchaseOrderId', 'supplierId', 'warehouseId', 'receivedBy', 'createdAt'])
+        && request.resource.data.id == purchaseReceiptId
+        && request.resource.data.receivedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff']);
+      allow update, delete: if false;
+    }
+
+    match /supplierBills/{supplierBillId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(supplierBillId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'billNumber', 'supplierId', 'totalAmount', 'paidAmount', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == supplierBillId
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && request.resource.data.paidAmount is number && request.resource.data.paidAmount >= 0
+        && request.resource.data.status in ['unpaid', 'partially_paid', 'paid']
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'billNumber', 'supplierId', 'totalAmount', 'paidAmount', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && request.resource.data.paidAmount is number && request.resource.data.paidAmount >= 0
+        && request.resource.data.status in ['unpaid', 'partially_paid', 'paid']
+        && hasRole(resource.data.organizationId, ['owner', 'manager']);
+      allow delete: if false;
+    }
+
+    match /supplierPayments/{supplierPaymentId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(supplierPaymentId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'paymentNumber', 'supplierId', 'amount', 'method', 'paidBy', 'createdAt'])
+        && request.resource.data.id == supplierPaymentId
+        && request.resource.data.amount is number && request.resource.data.amount > 0
+        && request.resource.data.paidBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager']);
+      allow update, delete: if false;
+    }
+
+    match /quotations/{quotationId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(quotationId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'quoteNumber', 'customerName', 'status', 'totalAmount', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == quotationId
+        && request.resource.data.status in ['draft', 'sent', 'converted', 'expired']
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'quoteNumber', 'customerName', 'status', 'totalAmount', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.status in ['draft', 'sent', 'converted', 'expired']
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow delete: if false;
+    }
+
+    match /salesOrders/{salesOrderId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(salesOrderId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'orderNumber', 'customerName', 'status', 'totalAmount', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == salesOrderId
+        && request.resource.data.status in ['draft', 'confirmed', 'invoiced', 'cancelled']
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow update: if request.resource.data.keys().hasAll(['id', 'organizationId', 'orderNumber', 'customerName', 'status', 'totalAmount', 'createdBy', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.status in ['draft', 'confirmed', 'invoiced', 'cancelled']
+        && request.resource.data.totalAmount is number && request.resource.data.totalAmount >= 0
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow delete: if false;
+    }
+
+    match /invoices/{invoiceId} {
+      function validInvDoc(d) {
+        return d.keys().hasAll([
+            'id', 'organizationId', 'invoiceNumber', 'customerName', 'totalAmount',
+            'paidAmount', 'paymentStatus', 'salespersonUid', 'stockDeducted',
+            'createdAt', 'updatedAt'
+          ])
+          && d.keys().hasOnly([
+            'id', 'organizationId', 'invoiceNumber', 'salesOrderId', 'customerId',
+            'customerName', 'items', 'subtotal', 'discountTotal', 'taxTotal',
+            'totalAmount', 'totalCostBasis', 'paidAmount', 'paymentMethod',
+            'paymentStatus', 'salespersonUid', 'salespersonName', 'stockDeducted',
+            'notes', 'createdAt', 'updatedAt'
+          ])
+          && d.totalAmount is number && d.totalAmount >= 0
+          && d.paidAmount is number && d.paidAmount >= 0
+          && d.paymentStatus in ['unpaid', 'partially_paid', 'paid', 'refunded']
+          && d.stockDeducted is bool;
+      }
+
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(invoiceId)
+        && validInvDoc(request.resource.data)
+        && request.resource.data.id == invoiceId
+        && request.resource.data.salespersonUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow update: if validInvDoc(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.salespersonUid == resource.data.salespersonUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow delete: if false;
+    }
+
+    match /customerPayments/{customerPaymentId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(customerPaymentId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'receiptNumber', 'invoiceId', 'amount', 'method', 'recordedBy', 'createdAt'])
+        && request.resource.data.id == customerPaymentId
+        && request.resource.data.amount is number && request.resource.data.amount > 0
+        && request.resource.data.recordedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow update, delete: if false;
+    }
+
+    match /salesReturns/{salesReturnId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager', 'sales_staff']) || isPromotedWorkspaceAdmin();
+      allow create: if isValidId(salesReturnId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'returnNumber', 'invoiceId', 'totalRefund', 'processedBy', 'createdAt'])
+        && request.resource.data.id == salesReturnId
+        && request.resource.data.totalRefund is number && request.resource.data.totalRefund >= 0
+        && request.resource.data.processedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'sales_staff']);
+      allow update, delete: if false;
+    }
+
+    match /documentSequences/{sequenceId} {
+      allow get: if isVerified() && (
+        (resource != null && hasOrgAccess(resource.data.organizationId))
+        || (
+          resource == null
+          && isValidId(sequenceId)
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+          && userDocOrgId() is string
+          && userDocOrgId() != 'unassigned'
+          && sequenceId.size() > userDocOrgId().size() + 1
+          && sequenceId[0 : userDocOrgId().size() + 1] == userDocOrgId() + '_'
+        )
+      );
+      allow list: if isBootstrappedAdmin() || hasOrgAccess(resource.data.organizationId) || isPromotedWorkspaceAdmin();
+      allow create: if isVerified()
+        && isValidId(sequenceId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'sequenceKey', 'nextNumber', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['id', 'organizationId', 'sequenceKey', 'nextNumber', 'updatedAt'])
+        && request.resource.data.id == sequenceId
+        && isValidId(request.resource.data.organizationId)
+        && request.resource.data.sequenceKey is string
+        && request.resource.data.sequenceKey.size() >= 1 && request.resource.data.sequenceKey.size() <= 40
+        && request.resource.data.nextNumber is number && request.resource.data.nextNumber >= 1
+        && request.resource.data.updatedAt == request.time
+        && (request.auth.token.email == 'nathy202444@gmail.com' || hasOrgAccess(request.resource.data.organizationId));
+      allow update: if resource != null
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'sequenceKey', 'nextNumber', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['id', 'organizationId', 'sequenceKey', 'nextNumber', 'updatedAt'])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.sequenceKey == resource.data.sequenceKey
+        && request.resource.data.nextNumber is number
+        && request.resource.data.nextNumber >= resource.data.nextNumber
+        && request.resource.data.updatedAt == request.time
+        && hasOrgAccess(resource.data.organizationId);
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if resource != null && hasOrgAccess(resource.data.organizationId);
+      allow list: if hasOrgAccess(resource.data.organizationId);
+      allow create: if isValidId(notificationId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'type', 'title', 'message', 'isRead', 'createdAt'])
+        && request.resource.data.id == notificationId
+        && request.resource.data.type in ['low_stock', 'out_of_stock', 'purchase_received', 'system']
+        && request.resource.data.isRead is bool
+        && request.resource.data.createdAt == request.time
+        && hasOrgAccess(request.resource.data.organizationId);
+      allow update: if request.resource.data.id == resource.data.id
+        && request.resource.data.organizationId == resource.data.organizationId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+        && hasOrgAccess(resource.data.organizationId);
+      allow delete: if hasRole(resource.data.organizationId, ['owner', 'manager']);
+    }
+
+    match /auditLogs/{auditLogId} {
+      allow get: if isPlatformAdmin() || (resource != null && hasRole(resource.data.organizationId, ['owner', 'manager']));
+      allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager']) || isPromotedWorkspaceAdmin();
+      allow create: if isVerified()
+        && isValidId(auditLogId)
+        && request.resource.data.keys().hasAll(['id', 'organizationId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['id', 'organizationId', 'action', 'entityType', 'entityId', 'summary', 'actorUid', 'actorName', 'createdAt'])
+        && request.resource.data.id == auditLogId
+        && isValidId(request.resource.data.organizationId)
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && (
+          request.auth.token.email == 'nathy202444@gmail.com'
+          || hasOrgAccess(request.resource.data.organizationId)
+          || (existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid)
+        );
+      allow update, delete: if false;
+    }
+
+    match /mediaAssets/{assetId} {
+      allow get: if isPlatformAdmin() || (isVerified() && resource != null && (
+        (resource.data.entityType == 'users' && resource.data.entityId == request.auth.uid)
+        || hasOrgAccess(resource.data.organizationId)
+      ));
+      allow list: if isBootstrappedAdmin() || (isVerified() && (
+        (resource.data.entityType == 'users' && resource.data.entityId == request.auth.uid)
+        || hasOrgAccess(resource.data.organizationId)
+      )) || isPromotedWorkspaceAdmin();
+      allow create: if isVerified()
+        && isValidId(assetId)
+        && request.resource.data.keys().hasAll([
+          'id', 'organizationId', 'entityType', 'entityId', 'bucketName',
+          'storagePath', 'originalFilename', 'contentType', 'fileSize',
+          'uploadedBy', 'uploadedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'organizationId', 'entityType', 'entityId', 'bucketName',
+          'storagePath', 'originalFilename', 'contentType', 'fileSize',
+          'uploadedBy', 'uploadedAt'
+        ])
+        && request.resource.data.id == assetId
+        && request.resource.data.entityType in ['products', 'categories', 'suppliers', 'business', 'users']
+        && request.resource.data.bucketName == 'mentory-assets'
+        && request.resource.data.storagePath is string && request.resource.data.storagePath.matches('^' + request.resource.data.organizationId + '/(products|categories|suppliers|business|users)/[a-zA-Z0-9_\\-]+/[a-zA-Z0-9_.\\-]+$')
+        && request.resource.data.contentType in ['image/jpeg', 'image/png', 'image/webp']
+        && request.resource.data.fileSize is number && request.resource.data.fileSize > 0 && request.resource.data.fileSize <= 5242880
+        && request.resource.data.uploadedBy == request.auth.uid
+        && request.resource.data.uploadedAt == request.time
+        && (
+          (request.resource.data.entityType == 'users' && request.resource.data.entityId == request.auth.uid && (request.resource.data.organizationId == 'unassigned' || hasOrgAccess(request.resource.data.organizationId)))
+          || (hasOrgAccess(request.resource.data.organizationId) && (
+            (request.resource.data.entityType == 'business' && hasRole(request.resource.data.organizationId, ['owner', 'manager']))
+            || (request.resource.data.entityType in ['products', 'categories', 'suppliers'] && hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff']))
+          ))
+        );
+      allow update: if false;
+      allow delete: if isVerified()
+        && (
+          (resource.data.entityType == 'users' && resource.data.entityId == request.auth.uid && (resource.data.organizationId == 'unassigned' || hasOrgAccess(resource.data.organizationId)))
+          || (hasOrgAccess(resource.data.organizationId) && (
+            (resource.data.entityType == 'business' && hasRole(resource.data.organizationId, ['owner', 'manager']))
+            || (resource.data.entityType in ['products', 'categories', 'suppliers'] && hasRole(resource.data.organizationId, ['owner', 'manager', 'inventory_staff']))
+          ))
+        );
+    }
+  }
+}
