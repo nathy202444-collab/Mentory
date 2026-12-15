@@ -588,6 +588,8 @@ async function startServer() {
           }
         }
 
+        const targetStoragePath = String(req.body?.targetStoragePath ?? '').trim();
+
         const file = req.file;
         if (!file) {
           res.status(400).json({ error: 'Image file is required' });
@@ -602,9 +604,59 @@ async function startServer() {
         const supabase = getSupabaseAdmin();
         await ensurePrivateBucket(supabase);
 
-        const imageId = crypto.randomUUID().replace(/-/g, '');
         const ext = extensionForMime(normalizedMime);
-        const storagePath = `${organizationId}/${entityType}/${entityId}/${imageId}.${ext}`;
+        let imageId = crypto.randomUUID().replace(/-/g, '');
+        let storagePath = `${organizationId}/${entityType}/${entityId}/${imageId}.${ext}`;
+
+        if (targetStoragePath) {
+          if (!VALID_STORAGE_PATH_REGEX.test(targetStoragePath)) {
+            res.status(400).json({ error: 'Invalid target storage path format' });
+            return;
+          }
+          const [tOrg, tType, tEntityId, tFilename] = targetStoragePath.split('/');
+          if (tOrg !== organizationId || tType !== entityType || tEntityId !== entityId) {
+            res.status(403).json({ error: 'Target storage path does not match authorized entity' });
+            return;
+          }
+          const folderPrefix = `${tOrg}/${tType}/${tEntityId}`;
+          const { data: listed } = await supabase.storage
+            .from(BUCKET_NAME)
+            .list(folderPrefix, { limit: 100, search: tFilename });
+
+          const alreadyPresent = (listed ?? []).some((obj) => obj.name === tFilename);
+          storagePath = targetStoragePath;
+          const baseName = path.parse(tFilename).name.replace(/[^a-zA-Z0-9_-]/g, '');
+          if (baseName && VALID_ID_REGEX.test(baseName)) {
+            imageId = baseName;
+          }
+
+          if (alreadyPresent) {
+            const { data: existingSigned, error: existingSignedErr } = await supabase.storage
+              .from(BUCKET_NAME)
+              .createSignedUrl(storagePath, 3600);
+            if (existingSignedErr || !existingSigned?.signedUrl) {
+              res.status(502).json({ error: 'Image already exists, but failed to create signed URL' });
+              return;
+            }
+            const cleanOriginalName = path.basename(file.originalname || tFilename).slice(0, 200);
+            res.status(200).json({
+              id: imageId,
+              organizationId,
+              entityType,
+              entityId,
+              bucketName: BUCKET_NAME,
+              storagePath,
+              originalFilename: cleanOriginalName,
+              contentType: normalizedMime,
+              fileSize: file.size,
+              uploadedBy: caller.uid,
+              signedUrl: existingSigned.signedUrl,
+              expiresIn: 3600,
+              alreadyExisted: true,
+            });
+            return;
+          }
+        }
 
         const { error: uploadError } = await supabase.storage
           .from(BUCKET_NAME)
@@ -614,11 +666,36 @@ async function startServer() {
           });
 
         if (uploadError) {
+          // If concurrent or pre-existing object conflict occurs on targetStoragePath, return existing object cleanly
+          if (targetStoragePath && uploadError.message.toLowerCase().includes('already exists')) {
+            const { data: existingSigned } = await supabase.storage
+              .from(BUCKET_NAME)
+              .createSignedUrl(storagePath, 3600);
+            if (existingSigned?.signedUrl) {
+              const cleanOriginalName = path.basename(file.originalname || `${imageId}.${ext}`).slice(0, 200);
+              res.status(200).json({
+                id: imageId,
+                organizationId,
+                entityType,
+                entityId,
+                bucketName: BUCKET_NAME,
+                storagePath,
+                originalFilename: cleanOriginalName,
+                contentType: normalizedMime,
+                fileSize: file.size,
+                uploadedBy: caller.uid,
+                signedUrl: existingSigned.signedUrl,
+                expiresIn: 3600,
+                alreadyExisted: true,
+              });
+              return;
+            }
+          }
           res.status(502).json({ error: `Supabase upload failed: ${uploadError.message}` });
           return;
         }
 
-        if (replaceStoragePath) {
+        if (replaceStoragePath && replaceStoragePath !== storagePath) {
           await supabase.storage.from(BUCKET_NAME).remove([replaceStoragePath]);
         }
 
@@ -651,6 +728,77 @@ async function startServer() {
         next(err);
       }
     });
+  });
+
+  app.post('/api/storage/exists', async (req, res, next) => {
+    try {
+      const caller = await verifyCaller(req);
+      if (!isSupabaseConfigured()) {
+        res.status(503).json({
+          error: 'Supabase Storage is not configured.',
+          code: 'SUPABASE_NOT_CONFIGURED',
+        });
+        return;
+      }
+
+      const rawPaths = Array.isArray(req.body?.storagePaths) ? req.body.storagePaths : [];
+      const paths = rawPaths
+        .map((p: unknown) => (typeof p === 'string' ? p.trim() : ''))
+        .filter((p: string) => p.length > 0)
+        .slice(0, 200);
+
+      if (paths.length === 0) {
+        res.json({ existing: {} });
+        return;
+      }
+
+      for (const storagePath of paths) {
+        const isAllowed =
+          VALID_STORAGE_PATH_REGEX.test(storagePath) &&
+          (caller.isPlatformAdmin ||
+            (caller.organizationId !== 'unassigned' && storagePath.startsWith(`${caller.organizationId}/`)) ||
+            storagePath.includes(`/users/${caller.uid}/`));
+        if (!isAllowed) {
+          res.status(403).json({ error: 'Unauthorized storage path check' });
+          return;
+        }
+      }
+
+      const supabase = getSupabaseAdmin();
+      await ensurePrivateBucket(supabase);
+
+      const byFolder = new Map<string, string[]>();
+      for (const p of paths) {
+        const parts = p.split('/');
+        const folder = `${parts[0]}/${parts[1]}/${parts[2]}`;
+        const file = parts[3];
+        const list = byFolder.get(folder) || [];
+        list.push(file);
+        byFolder.set(folder, list);
+      }
+
+      const existing: Record<string, boolean> = {};
+      for (const p of paths) {
+        existing[p] = false;
+      }
+
+      for (const [folder, filenames] of byFolder.entries()) {
+        const { data, error } = await supabase.storage.from(BUCKET_NAME).list(folder, { limit: 1000 });
+        if (error) {
+          continue;
+        }
+        const presentNames = new Set((data ?? []).map((item) => item.name));
+        for (const name of filenames) {
+          if (presentNames.has(name)) {
+            existing[`${folder}/${name}`] = true;
+          }
+        }
+      }
+
+      res.json({ existing });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/storage/signed-url', async (req, res, next) => {

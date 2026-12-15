@@ -181,7 +181,24 @@ export function AuthGatePage() {
   useEffect(() => {
     setFormError(null);
     clearAuthError();
-  }, [route.kind, clearAuthError]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.kind]);
+
+  // Auto-check email verification when user returns to this tab after clicking the link
+  useEffect(() => {
+    if (!firebaseUser || firebaseUser.emailVerified) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void refreshAuthUser().catch(() => {});
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [firebaseUser, refreshAuthUser]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -1412,7 +1429,8 @@ export function AuthGatePage() {
   if (canCreateOwnBusiness) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6 relative">
-        <div className="fixed top-4 right-4">
+        <div className="fixed top-4 right-4 flex items-center gap-2">
+          <PWAInstallButton />
           <ThemeToggle />
         </div>
         <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 space-y-6">

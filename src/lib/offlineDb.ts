@@ -8,7 +8,7 @@ import type {
 } from '../types/mentory';
 
 const DB_NAME = 'mentory_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export type SyncCollectionName =
   | 'categories'
@@ -61,7 +61,9 @@ export type SyncOperationType =
   | 'CREATE_SUPPLIER_BILL'
   | 'RECORD_SUPPLIER_PAYMENT'
   | 'UPLOAD_MEDIA'
-  | 'DELETE_MEDIA';
+  | 'DELETE_MEDIA'
+  | 'RESTORE_RECORD'
+  | 'RESTORE_MEDIA';
 
 export interface SyncEntityRef {
   collection: SyncCollectionName | 'organizations' | 'users';
@@ -137,6 +139,50 @@ export interface PendingMediaRecord {
 export interface LocalSequenceState {
   key: string;
   value: number;
+}
+
+export type BackupCompletenessStatus = 'COMPLETE' | 'PARTIAL' | 'INCOMPLETE';
+
+export interface BackupHistoryRecord {
+  id: string;
+  organizationId: string;
+  businessName: string;
+  filename: string;
+  backupFormatVersion: string;
+  appVersion: string;
+  createdAt: number;
+  createdByUid: string;
+  createdByName: string;
+  mode: 'online' | 'offline';
+  status: BackupCompletenessStatus;
+  verificationStatus: 'verified' | 'warnings' | 'failed';
+  zipSizeBytes: number;
+  totalRecords: number;
+  includedImagesCount: number;
+  missingImagesCount: number;
+  pendingOperationsCount: number;
+  checksumSha256: string;
+  notes?: string;
+}
+
+export interface SafetyBackupRecord {
+  id: string;
+  organizationId: string;
+  createdAt: number;
+  createdByUid: string;
+  reason: string;
+  filename: string;
+  zipBlob: Blob;
+  totalRecords: number;
+  zipSizeBytes: number;
+}
+
+export interface StorageQuotaEstimate {
+  supported: boolean;
+  usageBytes: number;
+  quotaBytes: number;
+  availableBytes: number;
+  usagePercent: number;
 }
 
 export const LOCAL_MEDIA_PREFIX = 'local-media://';
@@ -224,6 +270,16 @@ function openOfflineDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains('localSequences')) {
         db.createObjectStore('localSequences', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('backupHistory')) {
+        const bhStore = db.createObjectStore('backupHistory', { keyPath: 'id' });
+        bhStore.createIndex('organizationId', 'organizationId', { unique: false });
+        bhStore.createIndex('createdAt', 'createdAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('safetyBackups')) {
+        const sbStore = db.createObjectStore('safetyBackups', { keyPath: 'id' });
+        sbStore.createIndex('organizationId', 'organizationId', { unique: false });
+        sbStore.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
 
@@ -329,6 +385,17 @@ export async function loadAllSnapshotsForOrg(
   }
 }
 
+export async function deleteAllSnapshotsForOrg(organizationId: string): Promise<void> {
+  if (!organizationId) return;
+  await withStore('snapshots', 'readwrite', async (store) => {
+    const idx = store.index('organizationId');
+    const keys = await idbReq<IDBValidKey[]>(idx.getAllKeys(organizationId));
+    for (const k of keys) {
+      await idbReq(store.delete(k));
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Safe Offline Auth / Workspace Profile Cache (No passwords or raw tokens)
 // ---------------------------------------------------------------------------
@@ -391,6 +458,16 @@ export async function loadPreference<T>(key: string): Promise<T | null> {
   }
 }
 
+export async function listAllPreferences(): Promise<Array<{ key: string; value: unknown; updatedAt?: number }>> {
+  try {
+    return await withStore('preferences', 'readonly', (store) =>
+      idbReq<Array<{ key: string; value: unknown; updatedAt?: number }>>(store.getAll()),
+    );
+  } catch {
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Local Offline Document Sequence Counter
 // ---------------------------------------------------------------------------
@@ -402,6 +479,32 @@ export async function allocateLocalSequence(organizationId: string, key: string)
     const nextVal = (existing?.value || 0) + 1;
     await idbReq(store.put({ key: fullKey, value: nextVal }));
     return nextVal;
+  });
+}
+
+export async function listLocalSequencesForOrg(organizationId: string): Promise<LocalSequenceState[]> {
+  if (!organizationId) return [];
+  try {
+    const all = await withStore('localSequences', 'readonly', (store) =>
+      idbReq<LocalSequenceState[]>(store.getAll()),
+    );
+    const prefix = `${organizationId}:`;
+    return all.filter((item) => item.key.startsWith(prefix));
+  } catch {
+    return [];
+  }
+}
+
+export async function setLocalSequenceValue(
+  organizationId: string,
+  key: string,
+  value: number,
+): Promise<void> {
+  const fullKey = key.startsWith(`${organizationId}:`) ? key : `${organizationId}:${key}`;
+  await withStore('localSequences', 'readwrite', async (store) => {
+    const existing = await idbReq<LocalSequenceState | undefined>(store.get(fullKey));
+    const nextVal = Math.max(existing?.value || 0, Math.max(0, Math.floor(value)));
+    await idbReq(store.put({ key: fullKey, value: nextVal }));
   });
 }
 
@@ -466,6 +569,41 @@ export async function deleteCachedImageBlob(storagePath: string): Promise<void> 
   }
 }
 
+export async function listCachedImagesForOrg(organizationId: string): Promise<CachedImageRecord[]> {
+  if (!organizationId) return [];
+  try {
+    const all = await withStore('cachedImages', 'readonly', (store) =>
+      idbReq<CachedImageRecord[]>(store.getAll()),
+    );
+    return all.filter(
+      (item) =>
+        item.organizationId === organizationId ||
+        item.storagePath.startsWith(`${organizationId}/`),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteCachedImagesForOrg(organizationId: string): Promise<void> {
+  if (!organizationId) return;
+  try {
+    await withStore('cachedImages', 'readwrite', async (store) => {
+      const all = await idbReq<CachedImageRecord[]>(store.getAll());
+      for (const item of all) {
+        if (
+          item.organizationId === organizationId ||
+          item.storagePath.startsWith(`${organizationId}/`)
+        ) {
+          await idbReq(store.delete(item.storagePath));
+        }
+      }
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Pending Offline Image Uploads
 // ---------------------------------------------------------------------------
@@ -507,6 +645,20 @@ export async function deletePendingMedia(id: string): Promise<void> {
   try {
     await withStore('pendingMedia', 'readwrite', async (store) => {
       await idbReq(store.delete(id));
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function clearPendingMediaForOrg(organizationId: string): Promise<void> {
+  if (!organizationId) return;
+  try {
+    await withStore('pendingMedia', 'readwrite', async (store) => {
+      const keys = await idbReq<IDBValidKey[]>(store.index('organizationId').getAllKeys(organizationId));
+      for (const key of keys) {
+        await idbReq(store.delete(key));
+      }
     });
   } catch {
     // Non-fatal
@@ -599,4 +751,133 @@ export async function removeSyncQueueItem(id: string): Promise<void> {
     await idbReq(store.delete(id));
   });
   notifySyncQueueChanged();
+}
+
+export async function clearSyncQueueForOrg(organizationId: string): Promise<void> {
+  if (!organizationId) return;
+  await withStore('syncQueue', 'readwrite', async (store) => {
+    const keys = await idbReq<IDBValidKey[]>(store.index('organizationId').getAllKeys(organizationId));
+    for (const key of keys) {
+      await idbReq(store.delete(key));
+    }
+  });
+  notifySyncQueueChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Backup History & Safety Snapshots (Persisted in IndexedDB)
+// ---------------------------------------------------------------------------
+
+const MAX_BACKUP_HISTORY_PER_ORG = 50;
+const MAX_SAFETY_BACKUPS_PER_ORG = 3;
+
+export async function saveBackupHistoryRecord(record: BackupHistoryRecord): Promise<void> {
+  const clean = serializeForIndexedDb(record);
+  await withStore('backupHistory', 'readwrite', async (store) => {
+    await idbReq(store.put(clean));
+    const idx = store.index('organizationId');
+    const orgRecords = await idbReq<BackupHistoryRecord[]>(idx.getAll(record.organizationId));
+    if (orgRecords.length > MAX_BACKUP_HISTORY_PER_ORG) {
+      orgRecords.sort((a, b) => a.createdAt - b.createdAt);
+      const toRemove = orgRecords.slice(0, orgRecords.length - MAX_BACKUP_HISTORY_PER_ORG);
+      for (const old of toRemove) {
+        await idbReq(store.delete(old.id));
+      }
+    }
+  });
+}
+
+export async function listBackupHistory(organizationId: string): Promise<BackupHistoryRecord[]> {
+  if (!organizationId) return [];
+  try {
+    const rows = await withStore('backupHistory', 'readonly', (store) =>
+      idbReq<BackupHistoryRecord[]>(store.index('organizationId').getAll(organizationId)),
+    );
+    return rows.sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function updateBackupHistoryVerification(
+  id: string,
+  verificationStatus: BackupHistoryRecord['verificationStatus'],
+): Promise<void> {
+  await withStore('backupHistory', 'readwrite', async (store) => {
+    const existing = await idbReq<BackupHistoryRecord | undefined>(store.get(id));
+    if (!existing) return;
+    await idbReq(store.put({ ...existing, verificationStatus }));
+  });
+}
+
+export async function saveSafetyBackupRecord(record: SafetyBackupRecord): Promise<void> {
+  await withStore('safetyBackups', 'readwrite', async (store) => {
+    await idbReq(store.put(record));
+    const idx = store.index('organizationId');
+    const orgRows = await idbReq<SafetyBackupRecord[]>(idx.getAll(record.organizationId));
+    if (orgRows.length > MAX_SAFETY_BACKUPS_PER_ORG) {
+      orgRows.sort((a, b) => a.createdAt - b.createdAt);
+      const oldRows = orgRows.slice(0, orgRows.length - MAX_SAFETY_BACKUPS_PER_ORG);
+      for (const old of oldRows) {
+        await idbReq(store.delete(old.id));
+      }
+    }
+  });
+}
+
+export async function listSafetyBackups(organizationId: string): Promise<SafetyBackupRecord[]> {
+  if (!organizationId) return [];
+  try {
+    const rows = await withStore('safetyBackups', 'readonly', (store) =>
+      idbReq<SafetyBackupRecord[]>(store.index('organizationId').getAll(organizationId)),
+    );
+    return rows.sort((a, b) => b.createdAt - a.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteSafetyBackupRecord(id: string): Promise<void> {
+  if (!id) return;
+  try {
+    await withStore('safetyBackups', 'readwrite', async (store) => {
+      await idbReq(store.delete(id));
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function getBrowserStorageEstimate(): Promise<StorageQuotaEstimate> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
+    return {
+      supported: false,
+      usageBytes: 0,
+      quotaBytes: 0,
+      availableBytes: Number.MAX_SAFE_INTEGER,
+      usagePercent: 0,
+    };
+  }
+  try {
+    const est = await navigator.storage.estimate();
+    const usageBytes = est.usage ?? 0;
+    const quotaBytes = est.quota ?? 0;
+    const availableBytes = Math.max(0, quotaBytes - usageBytes);
+    const usagePercent = quotaBytes > 0 ? Math.min(100, Math.round((usageBytes / quotaBytes) * 100)) : 0;
+    return {
+      supported: true,
+      usageBytes,
+      quotaBytes,
+      availableBytes,
+      usagePercent,
+    };
+  } catch {
+    return {
+      supported: false,
+      usageBytes: 0,
+      quotaBytes: 0,
+      availableBytes: Number.MAX_SAFE_INTEGER,
+      usagePercent: 0,
+    };
+  }
 }

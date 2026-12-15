@@ -64,6 +64,7 @@ import { AdminMonitoringPages } from './pages/admin/AdminMonitoringPages';
 import { AdminOrganizationsPage } from './pages/admin/AdminOrganizationsPage';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
+import { LocalBackupRecoveryView } from './components/backup/LocalBackupRecoveryView';
 import { AdminUserDetailView } from './pages/admin/AdminUserDetailView';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 
@@ -184,10 +185,16 @@ function getProtectedCollectionsForSyncItem(item: SyncQueueItem): SyncCollection
       cols.add('suppliers');
       break;
     case 'UPLOAD_MEDIA':
+    case 'RESTORE_MEDIA':
     case 'DELETE_MEDIA':
       if (item.payload?.entityType === 'products') cols.add('products');
       if (item.payload?.entityType === 'categories') cols.add('categories');
       if (item.payload?.entityType === 'suppliers') cols.add('suppliers');
+      break;
+    case 'RESTORE_RECORD':
+      if (typeof item.payload?.collectionName === 'string') {
+        cols.add(item.payload.collectionName as SyncCollectionName);
+      }
       break;
     default:
       break;
@@ -224,6 +231,7 @@ function AdminControlCenter({
         section === 'sales' ||
         section === 'reports') && <AdminMonitoringPages section={section} />}
       {section === 'audit-logs' && <AdminAuditLogsPage />}
+      {section === 'backup' && <LocalBackupRecoveryView />}
       {section === 'settings' && <AdminSettingsPage />}
     </AdminLayout>
   );
@@ -941,12 +949,21 @@ function MentoryRouter() {
     if (!firebaseUser || needsEmailVerification) {
       return <AuthGatePage />;
     }
-    if (profileLoading) {
+    if (profileLoading && !isPlatformAdmin) {
       return (
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-5 py-3.5 text-sm text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
-            <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
-            <span>Verifying administrator privileges...</span>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-5 py-4 text-sm text-slate-600 dark:text-slate-300 flex flex-col items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+              <span>Verifying administrator privileges...</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Return to Workspace
+            </button>
           </div>
         </div>
       );

@@ -12,6 +12,7 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Archive,
   Building2,
   Check,
   Database,
@@ -43,6 +44,7 @@ import { ImageUploader } from '../components/ui/ImageUploader';
 import { Modal } from '../components/ui/Modal';
 import { SignedImage } from '../components/ui/SignedImage';
 import { useToast } from '../components/ui/Toast';
+import { LocalBackupRecoveryView } from '../components/backup/LocalBackupRecoveryView';
 
 type SettingsTab =
   | 'profile'
@@ -51,7 +53,8 @@ type SettingsTab =
   | 'documents'
   | 'warehouses'
   | 'team'
-  | 'storage';
+  | 'storage'
+  | 'backup';
 
 export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void } = {}) {
   const { organization, settings, userProfile, warehouses, can, refreshWorkspaceData } = useAuth();
@@ -575,6 +578,7 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
     { id: 'warehouses', label: 'Warehouses', icon: WarehouseIcon },
     { id: 'team', label: 'Users & Roles', icon: Users },
     { id: 'storage', label: 'Storage & Audit Log', icon: HardDrive },
+    ...(isOwner ? [{ id: 'backup' as SettingsTab, label: 'Local Backup & Recovery', icon: Archive }] : []),
   ];
 
   const codePreview = formatProductCode(
@@ -1504,6 +1508,8 @@ export function SettingsPage({ onOpenAuditLogs }: { onOpenAuditLogs?: () => void
           )}
         </div>
       )}
+
+      {tab === 'backup' && <LocalBackupRecoveryView compactHeader />}
 
       {/* Warehouse Modal */}
       <Modal

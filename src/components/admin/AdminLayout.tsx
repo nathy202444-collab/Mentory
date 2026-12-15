@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Archive,
   ArrowLeft,
   BarChart3,
   Building2,
@@ -25,6 +26,7 @@ import { useAuth } from '../../context/AuthContext';
 import { adminSectionToPath, useAppRoute } from '../../lib/router';
 import type { AdminNavModuleId } from '../../types/mentory';
 import { MentoryLogoMark } from '../layout/AppShell';
+import { PWAInstallButton } from '../ui/PWAInstallButton';
 import { SignedImage } from '../ui/SignedImage';
 import { ThemeToggle } from '../ui/ThemeToggle';
 
@@ -52,6 +54,7 @@ const ADMIN_NAV_ITEMS: Array<{
   { id: 'sales', group: 'monitoring', label: 'Sales', icon: Receipt },
   { id: 'reports', group: 'monitoring', label: 'Reports', icon: BarChart3 },
   { id: 'audit-logs', group: 'governance', label: 'Audit Logs', icon: Activity },
+  { id: 'backup', group: 'governance', label: 'Local Backup & Recovery', icon: Archive },
   { id: 'settings', group: 'governance', label: 'Platform Settings', icon: Settings },
 ];
 
@@ -287,6 +290,7 @@ export function AdminLayout({
           </form>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
             <ThemeToggle />
 
             <div ref={menuRef} className="relative">

@@ -44,6 +44,20 @@
           }
         } catch (e) {}
       })();
+      (function () {
+        window.__mentoryDeferredInstallPrompt = null;
+        window.__mentoryPwaInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__mentoryDeferredInstallPrompt = e;
+          window.dispatchEvent(new Event('mentory:pwa-prompt-ready'));
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__mentoryDeferredInstallPrompt = null;
+          window.__mentoryPwaInstalled = true;
+          window.dispatchEvent(new Event('mentory:pwa-installed'));
+        });
+      })();
     </script>
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-600/15 selection:text-blue-700 dark:selection:text-blue-300">

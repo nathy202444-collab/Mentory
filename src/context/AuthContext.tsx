@@ -55,6 +55,7 @@ import {
   saveOfflineAuthCache,
 } from '../lib/offlineDb';
 import { isDeviceOnline } from '../lib/offlineOperations';
+import { navigateTo } from '../lib/router';
 import type {
   AppNotification,
   Invitation,
@@ -180,9 +181,49 @@ export function mapFirebaseAuthError(error: unknown): string {
       return 'This sign-in provider is already linked to your account.';
     case 'auth/credential-already-in-use':
       return 'That social account is already linked to a different MENTORY user.';
+    case 'auth/network-request-failed':
+      return 'Network connection failed. Please check your internet connection and try again.';
+    case 'auth/cancelled-popup-request':
+      return 'A sign-in popup is already open. Please complete or close it and try again.';
+    case 'auth/user-mismatch':
+      return 'The selected account does not match the currently signed-in user.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account with this email already exists using a different sign-in method.';
     default:
       return error instanceof Error ? error.message : 'Authentication error occurred.';
   }
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function platformSettingsEqual(a: PlatformSettings, b: PlatformSettings): boolean {
+  return (
+    a.platformName === b.platformName &&
+    a.allowRegistration === b.allowRegistration &&
+    a.requireEmailVerification === b.requireEmailVerification &&
+    a.allowGoogleAuth === b.allowGoogleAuth &&
+    a.allowAppleAuth === b.allowAppleAuth &&
+    a.allowSelfServeOrgCreation === b.allowSelfServeOrgCreation &&
+    a.maintenanceMode === b.maintenanceMode &&
+    a.maintenanceMessage === b.maintenanceMessage &&
+    a.defaultCurrency === b.defaultCurrency &&
+    a.defaultTimezone === b.defaultTimezone &&
+    a.sessionTimeoutMinutes === b.sessionTimeoutMinutes &&
+    a.requireStrongPasswords === b.requireStrongPasswords &&
+    JSON.stringify(a.allowedRoles || []) === JSON.stringify(b.allowedRoles || [])
+  );
 }
 
 function extractProviders(user: User, extraProvider?: string): string[] {
@@ -283,11 +324,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [pendingCredentialLink, setPendingCredentialLink] = useState<PendingCredentialLink | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authRevision, setAuthRevision] = useState(0);
 
   const [cachedPlatformAdmin, setCachedPlatformAdmin] = useState(false);
 
   const syncedLoginSessionRef = useRef<string | null>(null);
   const workspaceLoadSeqRef = useRef(0);
+  const loadedUidRef = useRef<string | null>(null);
+  const authActionInFlightRef = useRef(false);
   const latestAuthCacheStateRef = useRef<{
     userProfile: UserProfile | null;
     organization: Organization | null;
@@ -381,11 +425,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (user.photoURL && user.photoURL !== existing.oauthPhotoURL) {
         updates.oauthPhotoURL = user.photoURL.slice(0, 600);
       }
-      await updateDoc(userRef, updates);
+      try {
+        await updateDoc(userRef, updates);
+      } catch {
+        // Non-fatal: do not block sign-in if metadata timestamp sync hits a transient rule/network issue
+      }
 
       if (syncedLoginSessionRef.current !== user.uid) {
         syncedLoginSessionRef.current = user.uid;
-        await writePlatformAuditLog({
+        void writePlatformAuditLog({
           action: 'USER_SIGNED_IN',
           eventType: 'auth',
           targetType: 'user',
@@ -415,7 +463,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && typeof data === 'object') {
-          setPlatformSettings((prev) => ({ ...prev, ...data }));
+          setPlatformSettings((prev) => {
+            const next = { ...prev, ...data };
+            return platformSettingsEqual(prev, next) ? prev : next;
+          });
         }
       })
       .catch(() => {
@@ -427,9 +478,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadUserWorkspace = useCallback(
-    async (user: User) => {
+    async (user: User, options?: { silent?: boolean }) => {
       const reqId = ++workspaceLoadSeqRef.current;
-      setProfileLoading(true);
+      const shouldShowLoading =
+        !options?.silent && loadedUidRef.current !== user.uid;
+      if (shouldShowLoading) {
+        setProfileLoading(true);
+      }
       setAuthError(null);
 
       // Step 1: Hydrate immediately from IndexedDB auth cache so returning/offline sessions load without delay
@@ -438,13 +493,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (cached) {
         if (cached.platformSettings) {
-          setPlatformSettings({ ...DEFAULT_PLATFORM_SETTINGS, ...cached.platformSettings });
+          const nextPs = { ...DEFAULT_PLATFORM_SETTINGS, ...cached.platformSettings };
+          setPlatformSettings((prev) => (platformSettingsEqual(prev, nextPs) ? prev : nextPs));
         }
         setCachedPlatformAdmin(Boolean(cached.isPlatformAdmin));
         setUserProfile(cached.userProfile);
         setOrganization(cached.organization);
         setSettings(cached.settings);
         setWarehouses(cached.warehouses || []);
+        loadedUidRef.current = user.uid;
       }
 
       if (!isDeviceOnline()) {
@@ -463,9 +520,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         if (user.emailVerified) {
           try {
-            const tokenResult = await user.getIdTokenResult();
+            const tokenResult = await withTimeout(
+              user.getIdTokenResult(),
+              10000,
+              'Token verification',
+            );
             if (!tokenResult.claims.email_verified) {
-              await user.getIdToken(true);
+              await withTimeout(user.getIdToken(true), 10000, 'Token refresh');
             }
           } catch (tokenErr) {
             const code =
@@ -489,19 +550,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         if (workspaceLoadSeqRef.current !== reqId) return;
 
-        let resolvedPlatformSettings = platformSettings;
+        let resolvedPlatformSettings = latestAuthCacheStateRef.current.platformSettings;
         // Check platformSettings/global while signed in
         try {
-          const psSnap = await getDoc(doc(db, 'platformSettings', 'global'));
+          const psSnap = await withTimeout(
+            getDoc(doc(db, 'platformSettings', 'global')),
+            10000,
+            'Platform settings check',
+          );
           if (psSnap.exists() && workspaceLoadSeqRef.current === reqId) {
             resolvedPlatformSettings = {
               ...DEFAULT_PLATFORM_SETTINGS,
               ...(psSnap.data() as PlatformSettings),
             };
-            setPlatformSettings(resolvedPlatformSettings);
+            setPlatformSettings((prev) =>
+              platformSettingsEqual(prev, resolvedPlatformSettings)
+                ? prev
+                : resolvedPlatformSettings,
+            );
           }
         } catch {
-          // Non-fatal if platformSettings doc hasn't been initialized yet
+          // Non-fatal if platformSettings doc hasn't been initialized yet or network is slow
         }
         if (workspaceLoadSeqRef.current !== reqId) return;
 
@@ -509,7 +578,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         let adminDoc: PlatformAdmin | null = null;
         if (user.emailVerified) {
           try {
-            const adminSnap = await getDoc(doc(db, 'platformAdmins', user.uid));
+            const adminSnap = await withTimeout(
+              getDoc(doc(db, 'platformAdmins', user.uid)),
+              10000,
+              'Admin privilege check',
+            );
             if (adminSnap.exists()) {
               adminDoc = adminSnap.data() as PlatformAdmin;
             } else if (user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
@@ -524,13 +597,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 createdAt: now,
                 updatedAt: now,
               };
-              await setDoc(doc(db, 'platformAdmins', user.uid), seedAdmin);
+              await withTimeout(
+                setDoc(doc(db, 'platformAdmins', user.uid), seedAdmin),
+                10000,
+                'Bootstrap admin creation',
+              );
               adminDoc = seedAdmin;
             }
           } catch {
             // Non-admin user simply has no platformAdmin record
           }
         }
+        if (workspaceLoadSeqRef.current !== reqId) return;
         setPlatformAdminRecord(adminDoc);
         const resolvedIsPlatformAdmin = Boolean(
           user.emailVerified &&
@@ -539,38 +617,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         setCachedPlatformAdmin(resolvedIsPlatformAdmin);
 
-        let userSnap = await getDoc(doc(db, 'users', user.uid));
+        let userSnap = await withTimeout(
+          getDoc(doc(db, 'users', user.uid)),
+          10000,
+          'User profile fetch',
+        );
+        if (workspaceLoadSeqRef.current !== reqId) return;
         let profile: UserProfile | null = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
 
-        // Auto-create standard unassigned profile on first OAuth sign-in when no profile exists yet
-        const isOAuthOnly = (user.providerData || []).some(
-          (p) => p?.providerId === 'google.com' || p?.providerId === 'apple.com',
-        );
-        if (!profile && isOAuthOnly) {
+        // Ensure every authenticated user has a Firestore user profile (recovers interrupted signups & OAuth first logins)
+        if (!profile) {
           profile = await syncUserDocumentAfterAuth(user);
-          userSnap = await getDoc(doc(db, 'users', user.uid));
+          userSnap = await withTimeout(
+            getDoc(doc(db, 'users', user.uid)),
+            10000,
+            'User profile reload',
+          );
           if (userSnap.exists()) profile = userSnap.data() as UserProfile;
         } else if (profile && user.emailVerified && profile.emailVerified === false) {
           // Sync verified flag into Firestore once user clicks verification link
-          await updateDoc(doc(db, 'users', user.uid), {
-            emailVerified: true,
-            updatedAt: serverTimestamp(),
-          });
-          await writePlatformAuditLog({
-            action: 'EMAIL_VERIFIED',
-            eventType: 'auth',
-            targetType: 'user',
-            targetId: user.uid,
-            summary: `Email verification confirmed for ${profile.email}.`,
-            actorUid: user.uid,
-            actorRole: profile.role,
-            actorEmail: profile.email,
-            actorName: profile.displayName,
-          });
+          try {
+            await updateDoc(doc(db, 'users', user.uid), {
+              emailVerified: true,
+              updatedAt: serverTimestamp(),
+            });
+            void writePlatformAuditLog({
+              action: 'EMAIL_VERIFIED',
+              eventType: 'auth',
+              targetType: 'user',
+              targetId: user.uid,
+              summary: `Email verification confirmed for ${profile.email}.`,
+              actorUid: user.uid,
+              actorRole: profile.role,
+              actorEmail: profile.email,
+              actorName: profile.displayName,
+            });
+          } catch {
+            // Non-fatal if token claim refresh is still propagating
+          }
           profile = { ...profile, emailVerified: true };
         }
 
+        if (workspaceLoadSeqRef.current !== reqId) return;
         setUserProfile(profile);
+        loadedUidRef.current = user.uid;
 
         if (!user.emailVerified) {
           setOrganization(null);
@@ -588,16 +678,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setWarehouses([]);
           setNotifications([]);
           if (user.email) {
-            const inviteSnap = await getDocs(
-              query(
-                collection(db, 'invitations'),
-                where('email', '==', user.email.toLowerCase()),
-                limit(10),
+            const inviteSnap = await withTimeout(
+              getDocs(
+                query(
+                  collection(db, 'invitations'),
+                  where('email', '==', user.email.toLowerCase()),
+                  limit(10),
+                ),
               ),
-            );
-            const pending = inviteSnap.docs
-              .map((d) => d.data() as Invitation)
-              .find((inv) => inv.status === 'pending');
+              10000,
+              'Invitation lookup',
+            ).catch(() => null);
+            if (workspaceLoadSeqRef.current !== reqId) return;
+            const pending = inviteSnap
+              ? inviteSnap.docs
+                  .map((d) => d.data() as Invitation)
+                  .find((inv) => inv.status === 'pending')
+              : null;
             setPendingInvitation(pending || null);
           } else {
             setPendingInvitation(null);
@@ -627,17 +724,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        const [orgSnap, settingsSnap, whSnap] = await Promise.all([
-          getDoc(doc(db, 'organizations', profile.organizationId)),
-          getDoc(doc(db, 'organizationSettings', profile.organizationId)),
-          getDocs(
-            query(
-              collection(db, 'warehouses'),
-              where('organizationId', '==', profile.organizationId),
-              limit(50),
+        const [orgSnap, settingsSnap, whSnap] = await withTimeout(
+          Promise.all([
+            getDoc(doc(db, 'organizations', profile.organizationId)),
+            getDoc(doc(db, 'organizationSettings', profile.organizationId)),
+            getDocs(
+              query(
+                collection(db, 'warehouses'),
+                where('organizationId', '==', profile.organizationId),
+                limit(50),
+              ),
             ),
-          ),
-        ]);
+          ]),
+          12000,
+          'Workspace data fetch',
+        );
 
         if (workspaceLoadSeqRef.current !== reqId) return;
         const resolvedOrg = orgSnap.exists() ? (orgSnap.data() as Organization) : null;
@@ -664,8 +765,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       } catch (error) {
         if (workspaceLoadSeqRef.current === reqId) {
-          if (isOfflineLikeError(error) && cached) {
-            // Preserve hydrated IndexedDB session silently when network drops mid-load
+          if (cached && (isOfflineLikeError(error) || (error instanceof Error && error.message.includes('timed out')))) {
+            // Preserve hydrated IndexedDB session silently when network drops or times out
             setAuthError(null);
           } else {
             setAuthError(mapFirebaseAuthError(error));
@@ -677,16 +778,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [syncUserDocumentAfterAuth, platformSettings],
+    [syncUserDocumentAfterAuth],
   );
 
-  // Handle redirect results (e.g., Apple or Google redirect flow) + pending credential links
+  const loadUserWorkspaceRef = useRef(loadUserWorkspace);
+  const syncUserDocumentAfterAuthRef = useRef(syncUserDocumentAfterAuth);
+  useEffect(() => {
+    loadUserWorkspaceRef.current = loadUserWorkspace;
+    syncUserDocumentAfterAuthRef.current = syncUserDocumentAfterAuth;
+  }, [loadUserWorkspace, syncUserDocumentAfterAuth]);
+
+  // Handle redirect results (e.g., Apple or Google redirect flow) + pending credential links once on mount
   useEffect(() => {
     getRedirectResult(auth)
       .then(async (result) => {
         if (result?.user) {
-          await syncUserDocumentAfterAuth(result.user, result.providerId || undefined);
-          await loadUserWorkspace(result.user);
+          authActionInFlightRef.current = true;
+          try {
+            await syncUserDocumentAfterAuthRef.current(
+              result.user,
+              result.providerId || undefined,
+            );
+            await loadUserWorkspaceRef.current(result.user);
+          } finally {
+            authActionInFlightRef.current = false;
+          }
         }
       })
       .catch((error: unknown) => {
@@ -708,16 +824,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setAuthError(mapFirebaseAuthError(error));
       });
-  }, [syncUserDocumentAfterAuth, loadUserWorkspace]);
+  }, []);
 
+  // Subscribe to Firebase Auth state exactly once so setting platformSettings never re-triggers auth loading loops
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
+      setAuthRevision((n) => n + 1);
       setAuthReady(true);
       if (user) {
-        void loadUserWorkspace(user);
+        if (!authActionInFlightRef.current) {
+          void loadUserWorkspaceRef.current(user);
+        }
       } else {
         syncedLoginSessionRef.current = null;
+        loadedUidRef.current = null;
+        workspaceLoadSeqRef.current += 1;
         setCachedPlatformAdmin(false);
         setUserProfile(null);
         setOrganization(null);
@@ -730,7 +852,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return unsub;
-  }, [loadUserWorkspace]);
+  }, []);
 
   // Live listener for user profile, org, settings, notifications
   useEffect(() => {
@@ -892,22 +1014,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthError(msg);
         throw new Error(msg);
       }
+      authActionInFlightRef.current = true;
       try {
-        await setPersistence(auth, browserLocalPersistence);
+        await setPersistence(auth, browserLocalPersistence).catch(() => {});
         const cred = await createUserWithEmailAndPassword(
           auth,
           data.email.trim().toLowerCase(),
           data.password,
         );
         const cleanName = data.fullName.trim().slice(0, 120);
-        await updateProfile(cred.user, { displayName: cleanName });
-        await sendEmailVerification(cred.user);
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
         await syncUserDocumentAfterAuth(cred.user, 'password', cleanName);
+        let verifyWarning: string | null = null;
+        try {
+          await sendEmailVerification(cred.user);
+        } catch (verifyErr) {
+          // Do not abort registration if verification email delivery is rate-limited; user can resend on verification screen
+          verifyWarning = mapFirebaseAuthError(verifyErr);
+        }
         await loadUserWorkspace(cred.user);
+        if (verifyWarning) {
+          setAuthError(verifyWarning);
+        }
       } catch (error) {
+        if (auth.currentUser) {
+          await loadUserWorkspace(auth.currentUser).catch(() => {});
+        }
         const msg = mapFirebaseAuthError(error);
         setAuthError(msg);
         throw new Error(msg);
+      } finally {
+        authActionInFlightRef.current = false;
       }
     },
     [platformSettings.allowRegistration, syncUserDocumentAfterAuth, loadUserWorkspace],
@@ -921,11 +1058,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthError(msg);
         throw new Error(msg);
       }
+      authActionInFlightRef.current = true;
       try {
         await setPersistence(
           auth,
           data.rememberMe ? browserLocalPersistence : browserSessionPersistence,
-        );
+        ).catch(() => {});
         const cred = await signInWithEmailAndPassword(auth, data.email.trim().toLowerCase(), data.password);
         await completePendingLinkIfAny(cred.user);
         await syncUserDocumentAfterAuth(cred.user, 'password');
@@ -934,6 +1072,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const msg = mapFirebaseAuthError(error);
         setAuthError(msg);
         throw new Error(msg);
+      } finally {
+        authActionInFlightRef.current = false;
       }
     },
     [completePendingLinkIfAny, syncUserDocumentAfterAuth, loadUserWorkspace],
@@ -951,8 +1091,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(msg);
       throw new Error(msg);
     }
+    authActionInFlightRef.current = true;
     try {
-      await setPersistence(auth, browserLocalPersistence);
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
       const cred = await signInWithPopup(auth, googleProvider);
       await completePendingLinkIfAny(cred.user);
       await syncUserDocumentAfterAuth(cred.user, 'google.com');
@@ -985,6 +1126,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const msg = mapFirebaseAuthError(error);
       setAuthError(msg);
       throw new Error(msg);
+    } finally {
+      authActionInFlightRef.current = false;
     }
   }, [platformSettings.allowGoogleAuth, completePendingLinkIfAny, syncUserDocumentAfterAuth, loadUserWorkspace]);
 
@@ -1000,8 +1143,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(msg);
       throw new Error(msg);
     }
+    authActionInFlightRef.current = true;
     try {
-      await setPersistence(auth, browserLocalPersistence);
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
       const cred = await signInWithPopup(auth, appleProvider);
       await completePendingLinkIfAny(cred.user);
       await syncUserDocumentAfterAuth(cred.user, 'apple.com');
@@ -1034,6 +1178,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const msg = mapFirebaseAuthError(error);
       setAuthError(msg);
       throw new Error(msg);
+    } finally {
+      authActionInFlightRef.current = false;
     }
   }, [platformSettings.allowAppleAuth, completePendingLinkIfAny, syncUserDocumentAfterAuth, loadUserWorkspace]);
 
@@ -1077,7 +1223,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await auth.currentUser.reload();
     await auth.currentUser.getIdToken(true);
     setFirebaseUser(auth.currentUser);
-    await loadUserWorkspace(auth.currentUser);
+    setAuthRevision((n) => n + 1);
+    await loadUserWorkspace(auth.currentUser, { silent: true });
     return auth.currentUser.emailVerified;
   }, [loadUserWorkspace]);
 
@@ -1221,9 +1368,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [userProfile]);
 
   const logout = useCallback(async () => {
+    const uid = auth.currentUser?.uid;
+    authActionInFlightRef.current = false;
     syncedLoginSessionRef.current = null;
-    await clearOfflineAuthCache(auth.currentUser?.uid);
+    loadedUidRef.current = null;
+    workspaceLoadSeqRef.current += 1;
+    setCachedPlatformAdmin(false);
+    setUserProfile(null);
+    setOrganization(null);
+    setSettings(null);
+    setPlatformAdminRecord(null);
+    setWarehouses([]);
+    setNotifications([]);
+    setPendingInvitation(null);
+    setPendingCredentialLink(null);
+    setAuthError(null);
+    setProfileLoading(false);
+    await clearOfflineAuthCache(uid).catch(() => {});
     await signOut(auth);
+    navigateTo('/login', true);
   }, []);
 
   const initializeWorkspace = useCallback(
@@ -1375,11 +1538,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [userProfile, organization?.status],
   );
 
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+  const clearPendingCredentialLink = useCallback(() => setPendingCredentialLink(null), []);
+
   const needsEmailVerification = Boolean(
     authReady &&
       firebaseUser &&
-      !firebaseUser.emailVerified &&
-      platformSettings.requireEmailVerification !== false,
+      !firebaseUser.emailVerified,
   );
 
   const needsOnboarding = Boolean(
@@ -1408,8 +1573,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       needsOnboarding,
       profileLoading,
       authError,
-      clearAuthError: () => setAuthError(null),
-      clearPendingCredentialLink: () => setPendingCredentialLink(null),
+      clearAuthError,
+      clearPendingCredentialLink,
       registerWithEmail,
       signInWithEmail,
       signInWithGoogle,
@@ -1430,7 +1595,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       authReady,
+      authRevision,
       firebaseUser,
+      firebaseUser?.emailVerified,
       userProfile,
       organization,
       settings,
@@ -1446,6 +1613,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       needsOnboarding,
       profileLoading,
       authError,
+      clearAuthError,
+      clearPendingCredentialLink,
       registerWithEmail,
       signInWithEmail,
       signInWithGoogle,

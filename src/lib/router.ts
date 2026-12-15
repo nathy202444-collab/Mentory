@@ -20,6 +20,7 @@ const ADMIN_SECTION_PATHS: Record<AdminNavModuleId, string> = {
   sales: '/admin/sales',
   reports: '/admin/reports',
   'audit-logs': '/admin/audit-logs',
+  backup: '/admin/backup',
   settings: '/admin/settings',
 };
 
@@ -51,6 +52,7 @@ export function parsePathname(pathname: string): AppRoute {
   if (clean === '/admin/sales') return { kind: 'admin', section: 'sales' };
   if (clean === '/admin/reports') return { kind: 'admin', section: 'reports' };
   if (clean === '/admin/audit-logs') return { kind: 'admin', section: 'audit-logs' };
+  if (clean === '/admin/backup') return { kind: 'admin', section: 'backup' };
   if (clean === '/admin/settings') return { kind: 'admin', section: 'settings' };
   if (clean.startsWith('/admin/')) return { kind: 'admin', section: 'overview' };
 

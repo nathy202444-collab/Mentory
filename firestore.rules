@@ -19,7 +19,7 @@ service cloud.firestore {
       return isVerified()
         && 'email' in request.auth.token
         && request.auth.token.email is string
-        && request.auth.token.email == 'nathy202444@gmail.com';
+        && request.auth.token.email.lower() == 'nathy202444@gmail.com';
     }
 
     function isPromotedWorkspaceAdmin() {
@@ -83,7 +83,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (
-          (request.auth.token.email == 'nathy202444@gmail.com' && adminUid == request.auth.uid && request.resource.data.status == 'active')
+          ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'nathy202444@gmail.com' && adminUid == request.auth.uid && request.resource.data.status == 'active')
           || (isPlatformAdmin() && request.resource.data.grantedBy == request.auth.uid)
         );
       allow update: if isPlatformAdmin()
@@ -176,8 +176,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (
-          request.auth.token.email == 'nathy202444@gmail.com'
-          || isPlatformAdmin()
+          isPlatformAdmin()
           || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
             && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.organizationId == 'unassigned'
             && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'user'
@@ -229,6 +228,7 @@ service cloud.firestore {
       allow list: if isBootstrappedAdmin() || hasRole(resource.data.organizationId, ['owner', 'manager']) || isPromotedWorkspaceAdmin();
       allow create: if request.auth != null
         && isValidId(userId)
+        && userId == request.auth.uid
         && validUser(request.resource.data)
         && request.resource.data.uid == request.auth.uid
         && (!('isPlatformAdmin' in request.resource.data) || request.resource.data.isPlatformAdmin == false)
@@ -240,14 +240,16 @@ service cloud.firestore {
             && request.resource.data.organizationId == 'unassigned'
             && request.resource.data.status == 'active'
             && (!('emailVerified' in request.resource.data) || request.resource.data.emailVerified == request.auth.token.email_verified)
-            && (!('email' in request.auth.token) || request.auth.token.email == null || request.resource.data.email == request.auth.token.email)
+            && (!('email' in request.auth.token) || request.auth.token.email == null || request.resource.data.email.lower() == request.auth.token.email.lower())
           )
-          || (isVerified() && request.auth.token.email == 'nathy202444@gmail.com' && request.resource.data.role == 'owner' && request.resource.data.status == 'active')
+          || (isBootstrappedAdmin() && request.resource.data.role == 'owner' && request.resource.data.status == 'active')
           || (
             isVerified()
+            && 'email' in request.auth.token
+            && request.auth.token.email is string
             && 'inviteId' in request.resource.data
             && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId))
-            && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.email == request.auth.token.email
+            && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.email.lower() == request.auth.token.email.lower()
             && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.organizationId == request.resource.data.organizationId
             && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.role == request.resource.data.role
             && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.status == 'pending'
@@ -286,9 +288,11 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid
               )
               || (
-                'inviteId' in request.resource.data
+                'email' in request.auth.token
+                && request.auth.token.email is string
+                && 'inviteId' in request.resource.data
                 && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId))
-                && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.email == request.auth.token.email
+                && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.email.lower() == request.auth.token.email.lower()
                 && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.organizationId == request.resource.data.organizationId
                 && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.role == request.resource.data.role
                 && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteId)).data.status == 'pending'
@@ -336,11 +340,11 @@ service cloud.firestore {
       }
 
       allow get: if isPlatformAdmin() || (isVerified() && resource != null && (
-        resource.data.email == request.auth.token.email
+        ('email' in request.auth.token && request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
         || hasRole(resource.data.organizationId, ['owner', 'manager'])
       ));
       allow list: if isBootstrappedAdmin() || (isVerified() && (
-        resource.data.email == request.auth.token.email
+        ('email' in request.auth.token && request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
         || hasRole(resource.data.organizationId, ['owner', 'manager'])
       )) || isPromotedWorkspaceAdmin();
       allow create: if isValidId(invitationId)
@@ -361,7 +365,10 @@ service cloud.firestore {
         && (
           ((hasRole(resource.data.organizationId, ['owner']) || isPlatformAdmin())
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'status', 'displayName', 'updatedAt']))
-          || (isVerified() && resource.data.email == request.auth.token.email
+          || (isVerified()
+            && 'email' in request.auth.token
+            && request.auth.token.email is string
+            && resource.data.email.lower() == request.auth.token.email.lower()
             && resource.data.status == 'pending'
             && request.resource.data.status == 'accepted'
             && request.resource.data.role == resource.data.role
@@ -389,7 +396,7 @@ service cloud.firestore {
         && validOrgSettings(request.resource.data)
         && request.resource.data.organizationId == organizationId
         && request.resource.data.updatedAt == request.time
-        && (request.auth.token.email == 'nathy202444@gmail.com' || hasRole(organizationId, ['owner']) || (existsAfter(/databases/$(database)/documents/organizations/$(organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.ownerUid == request.auth.uid));
+        && (isBootstrappedAdmin() || hasRole(organizationId, ['owner']) || (existsAfter(/databases/$(database)/documents/organizations/$(organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(organizationId)).data.ownerUid == request.auth.uid));
       allow update: if validOrgSettings(request.resource.data)
         && request.resource.data.organizationId == resource.data.organizationId
         && request.resource.data.updatedAt == request.time
@@ -411,7 +418,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (
-          request.auth.token.email == 'nathy202444@gmail.com'
+          isBootstrappedAdmin()
           || hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff'])
           || (existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid)
         );
@@ -557,7 +564,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (
-          request.auth.token.email == 'nathy202444@gmail.com'
+          isBootstrappedAdmin()
           || hasRole(request.resource.data.organizationId, ['owner', 'manager'])
           || (existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid)
         );
@@ -595,7 +602,7 @@ service cloud.firestore {
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.createdAt == request.time
         && (
-          (isVerified() && request.auth.token.email == 'nathy202444@gmail.com' && request.resource.data.movementType == 'opening_balance')
+          (isBootstrappedAdmin() && request.resource.data.movementType == 'opening_balance')
           || hasRole(request.resource.data.organizationId, ['owner', 'manager', 'inventory_staff'])
           || (hasRole(request.resource.data.organizationId, ['sales_staff']) && request.resource.data.movementType in ['sale', 'customer_return'])
         );
@@ -839,7 +846,7 @@ service cloud.firestore {
         && request.resource.data.sequenceKey.size() >= 1 && request.resource.data.sequenceKey.size() <= 40
         && request.resource.data.nextNumber is number && request.resource.data.nextNumber >= 1
         && request.resource.data.updatedAt == request.time
-        && (request.auth.token.email == 'nathy202444@gmail.com' || hasOrgAccess(request.resource.data.organizationId));
+        && (isBootstrappedAdmin() || hasOrgAccess(request.resource.data.organizationId));
       allow update: if resource != null
         && request.resource.data.keys().hasAll(['id', 'organizationId', 'sequenceKey', 'nextNumber', 'updatedAt'])
         && request.resource.data.keys().hasOnly(['id', 'organizationId', 'sequenceKey', 'nextNumber', 'updatedAt'])
@@ -883,7 +890,7 @@ service cloud.firestore {
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.createdAt == request.time
         && (
-          request.auth.token.email == 'nathy202444@gmail.com'
+          isBootstrappedAdmin()
           || hasOrgAccess(request.resource.data.organizationId)
           || (existsAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)) && getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.ownerUid == request.auth.uid)
         );

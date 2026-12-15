@@ -32,6 +32,7 @@ export interface StorageStatusResponse {
 export interface UploadImageResult {
   asset: MediaAsset;
   signedUrl: string;
+  alreadyExisted?: boolean;
 }
 
 interface SignedUrlCacheEntry {
@@ -227,6 +228,7 @@ export async function uploadManagedImage(params: {
   entityId: string;
   replaceAssetId?: string;
   replaceStoragePath?: string;
+  targetStoragePath?: string;
   onProgress?: (percent: number) => void;
 }): Promise<UploadImageResult> {
   if (!params.organizationId || !params.entityId) {
@@ -251,6 +253,9 @@ export async function uploadManagedImage(params: {
   if (params.replaceStoragePath && !isLocalMediaUri(params.replaceStoragePath)) {
     formData.append('replaceStoragePath', params.replaceStoragePath);
   }
+  if (params.targetStoragePath && !isLocalMediaUri(params.targetStoragePath)) {
+    formData.append('targetStoragePath', params.targetStoragePath);
+  }
   formData.append('file', uploadFile);
 
   const uploadResponse = await new Promise<{
@@ -266,6 +271,7 @@ export async function uploadManagedImage(params: {
     uploadedBy: string;
     signedUrl: string;
     expiresIn: number;
+    alreadyExisted?: boolean;
   }>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/storage/upload');
@@ -299,7 +305,7 @@ export async function uploadManagedImage(params: {
     xhr.send(formData);
   });
 
-  // Record metadata in Firestore mediaAssets collection
+  // Record metadata in Firestore mediaAssets collection (avoid overwrite errors if asset already existed)
   const assetDoc: MediaAsset = {
     id: uploadResponse.id,
     organizationId: uploadResponse.organizationId,
@@ -314,10 +320,12 @@ export async function uploadManagedImage(params: {
     uploadedAt: serverTimestamp(),
   };
 
-  try {
-    await setDoc(doc(db, 'mediaAssets', uploadResponse.id), assetDoc);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `mediaAssets/${uploadResponse.id}`);
+  if (!uploadResponse.alreadyExisted) {
+    try {
+      await setDoc(doc(db, 'mediaAssets', uploadResponse.id), assetDoc);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `mediaAssets/${uploadResponse.id}`);
+    }
   }
 
   // Clean up replaced metadata doc if provided
@@ -329,7 +337,7 @@ export async function uploadManagedImage(params: {
     }
   }
 
-  if (params.replaceStoragePath) {
+  if (params.replaceStoragePath && params.replaceStoragePath !== uploadResponse.storagePath) {
     signedUrlCache.delete(params.replaceStoragePath);
     void deleteCachedImageBlob(params.replaceStoragePath);
   }
@@ -344,6 +352,7 @@ export async function uploadManagedImage(params: {
   return {
     asset: assetDoc,
     signedUrl: uploadResponse.signedUrl,
+    alreadyExisted: uploadResponse.alreadyExisted,
   };
 }
 
@@ -460,4 +469,59 @@ export async function resolveSignedUrls(storagePaths: string[]): Promise<Record<
   }
 
   return result;
+}
+
+export async function checkStorageObjectsExist(
+  storagePaths: string[],
+): Promise<Record<string, boolean>> {
+  const valid = storagePaths.filter(
+    (p) => p && !isLocalMediaUri(p) && !p.startsWith('http://') && !p.startsWith('https://'),
+  );
+  const out: Record<string, boolean> = {};
+  if (valid.length === 0) return out;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return out;
+
+  const token = await getIdToken();
+  for (let i = 0; i < valid.length; i += 150) {
+    const chunk = valid.slice(i, i + 150);
+    const res = await fetch('/api/storage/exists', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ storagePaths: chunk }),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to verify remote storage objects (HTTP ${res.status}).`);
+    }
+    const data = (await res.json()) as { existing?: Record<string, boolean> };
+    Object.assign(out, data.existing ?? {});
+  }
+  return out;
+}
+
+export async function fetchStorageBlobForBackup(
+  storagePath: string,
+  organizationId: string,
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  if (!storagePath || isLocalMediaUri(storagePath)) return null;
+  const cached = await loadCachedImageBlob(storagePath);
+  if (cached && cached.size > 0) return cached;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  const urls = await resolveSignedUrls([storagePath]);
+  const url = urls[storagePath];
+  if (!url) return null;
+
+  const res = await fetch(url, { mode: 'cors', signal });
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  if (blob.size > 0 && blob.size <= MAX_IMAGE_FILE_SIZE_BYTES) {
+    await saveCachedImageBlob(storagePath, organizationId, blob);
+    return blob;
+  }
+  return null;
 }

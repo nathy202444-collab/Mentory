@@ -27,6 +27,7 @@ export type AdminNavModuleId =
   | 'sales'
   | 'reports'
   | 'audit-logs'
+  | 'backup'
   | 'settings';
 
 export type MediaEntityType = 'products' | 'categories' | 'suppliers' | 'business' | 'users';
